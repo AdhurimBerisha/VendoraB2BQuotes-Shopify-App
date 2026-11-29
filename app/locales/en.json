@@ -60,6 +60,33 @@
       "viewed_other": "Buyer viewed {{count}} days ago",
       "notOpened": "Not opened yet"
     },
+    "bulk": {
+      "selectAll": "Select all quotes on this page",
+      "select": "Select {{quote}}",
+      "selected": "{{count}} of {{total}} selected",
+      "assign": "Reassign",
+      "expiry": "Change expiry",
+      "export": "Export selected",
+      "cancel": "Cancel quotes",
+      "assignHeading_one": "Reassign {{count}} quote",
+      "assignHeading_other": "Reassign {{count}} quotes",
+      "assignTo": "Sales rep",
+      "assignConfirm": "Reassign",
+      "expiryHeading_one": "Change the expiry of {{count}} quote",
+      "expiryHeading_other": "Change the expiry of {{count}} quotes",
+      "expiryBody": "Only open quotes (draft, waiting for approval, approved, sent) get a new expiry; the others are skipped. Days count from each quote’s current expiry, or from today if it has none or it has passed.",
+      "extendDays": "Extend by days",
+      "extendConfirm": "Extend",
+      "expireOn": "Or set the expiry to",
+      "expireOnConfirm": "Set date",
+      "cancelHeading_one": "Cancel {{count}} quote",
+      "cancelHeading_other": "Cancel {{count}} quotes",
+      "cancelBody": "Cancelled quotes can’t be reopened. Their draft orders are deleted in Shopify. Ordered and already cancelled quotes, and quotes you may not cancel, are skipped.",
+      "cancelConfirm": "Cancel quotes",
+      "result_one": "{{count}} quote done",
+      "result_other": "{{count}} quotes done",
+      "resultSkipped": "{{done}} done, {{skipped}} skipped. {{reasons}}"
+    },
     "views": {
       "all": "All",
       "mine": "My quotes",
@@ -267,7 +294,8 @@
       "depositNeedsTerms": "A deposit needs payment terms.",
       "unknownTerms": "Choose payment terms from the list.",
       "termsCantBeRemoved": "Shopify can't remove payment terms from a draft order that already has them. Choose other terms, for example Due on receipt.",
-      "termsLocked": "Payment terms can only be changed while the quote is a draft. Revise it first."
+      "termsLocked": "Payment terms can only be changed while the quote is a draft. Revise it first.",
+      "cantAssign": "Quotes can only be assigned to team members who aren’t viewers."
     }
   },
   "history": {
@@ -290,7 +318,8 @@
       "declined": "the buyer declined the quote",
       "changes_requested": "the buyer asked for changes",
       "po_number_set": "set the PO number",
-      "payment_terms_set": "set the payment terms"
+      "payment_terms_set": "set the payment terms",
+      "assigned": "reassigned the quote"
     },
     "sync": {
       "requested": "asked to sync with Shopify",

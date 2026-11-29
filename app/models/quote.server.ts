@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import { z } from "zod";
 import db from "../db.server";
-import { addDaysEndOfDay, endOfLocalDay } from "../lib/dates";
+import { addDaysEndOfDay, endOfLocalDay, localDateString } from "../lib/dates";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { enqueue, getBoss } from "../jobs/queue.server";
 import { getCompanyLocation, searchCompanies } from "../shopify/companies.server";
@@ -398,11 +398,63 @@ const savePaymentTerms = async (actor: StaffActor, quoteId: string, input: z.inp
   logger.info({ shop: actor.shop, quoteId, terms: data.paymentTermsName, depositPct }, "payment terms saved");
 };
 
+// M10.7: the quote's sales rep. Any status (a closed quote's rep still gets its emails); viewers can't be reps.
+const assignQuote = async (actor: StaffActor, quoteId: string, userId: bigint) => {
+  requirePermission(actor, "quote.assign");
+  const member = await db.staffMember.findFirst({ where: { shop: actor.shop, shopifyUserId: userId } });
+  if (!member || member.role === "VIEWER") throw new UserError("quote.errors.cantAssign");
+  await db.$transaction(async (tx) => {
+    const { count } = await tx.quote.updateMany({ where: { id: quoteId, shop: actor.shop }, data: { assignedToUserId: userId } });
+    if (count !== 1) throw new NotFoundError();
+    await audit(tx, actor, quoteId, "quote.assigned", { userId: userId.toString(), name: member.displayName });
+  });
+  logger.info({ shop: actor.shop, quoteId, userId: userId.toString() }, "quote assigned");
+};
+
+type BulkOp =
+  | { op: "assign"; userId: bigint }
+  | { op: "extend"; days: number } // from the current expiry (or today, if none or past)
+  | { op: "expireOn"; localDate: string }
+  | { op: "cancel"; reason?: string };
+type BulkResult = { done: number; skipped: { key: string; count: number }[] };
+
+// M10.7: one op on many quotes, each through the single-quote function (roles, status checks,
+// audit per quote). Expected refusals are counted by reason; anything else still throws.
+// ponytail: runs in the request, capped at a page of the list; a job if "select all matching" is added.
+const bulkQuoteAction = async (actor: StaffActor, quoteIds: string[], op: BulkOp): Promise<BulkResult> => {
+  const shop = await db.shop.findUniqueOrThrow({ where: { id: actor.shop } });
+  const runOne = async (quoteId: string) => {
+    if (op.op === "assign") return assignQuote(actor, quoteId, op.userId);
+    if (op.op === "expireOn") return setExpiry(actor, quoteId, op.localDate);
+    if (op.op === "cancel") return cancelQuote(actor, quoteId, op.reason);
+    const quote = await db.quote.findFirst({ where: { id: quoteId, shop: actor.shop }, select: { expiresAt: true } });
+    if (!quote) throw new NotFoundError();
+    const now = new Date();
+    const from = quote.expiresAt && quote.expiresAt > now ? quote.expiresAt : now;
+    return setExpiry(actor, quoteId, localDateString(addDaysEndOfDay(from, op.days, shop.timezone), shop.timezone));
+  };
+  let done = 0;
+  const skipped = new Map<string, number>();
+  for (const quoteId of quoteIds) {
+    try {
+      await runOne(quoteId);
+      done += 1;
+    } catch (error) {
+      if (!(error instanceof UserError)) throw error;
+      skipped.set(error.key, (skipped.get(error.key) ?? 0) + 1);
+    }
+  }
+  logger.info({ shop: actor.shop, op: op.op, quotes: quoteIds.length, done, skipped: Object.fromEntries(skipped) }, "bulk quote action");
+  return { done, skipped: [...skipped].map(([key, count]) => ({ key, count })) };
+};
+
 const quoteLabel = (prefix: string, number: number) => `${prefix}${number}`;
 
 export {
   QUOTE_STATUSES,
   TRANSITIONS,
+  assignQuote,
+  bulkQuoteAction,
   cancelQuote,
   createQuote,
   expireQuote,
@@ -423,4 +475,4 @@ export {
   viewFilters,
   viewQuery,
 };
-export type { ListFilters, QuoteAction, QuoteFilters, QuoteStatus };
+export type { BulkOp, BulkResult, ListFilters, QuoteAction, QuoteFilters, QuoteStatus };
