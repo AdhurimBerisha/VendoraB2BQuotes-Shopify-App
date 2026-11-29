@@ -319,7 +319,8 @@
       "changes_requested": "the buyer asked for changes",
       "po_number_set": "set the PO number",
       "payment_terms_set": "set the payment terms",
-      "assigned": "reassigned the quote"
+      "assigned": "reassigned the quote",
+      "requested_again": "the buyer asked for this quote again"
     },
     "sync": {
       "requested": "asked to sync with Shopify",

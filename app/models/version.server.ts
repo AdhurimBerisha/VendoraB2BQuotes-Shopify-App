@@ -30,6 +30,16 @@ const toLineInput = (line: QuoteLine): DraftLineInput =>
         discountPct: line.discountPct,
       };
 
+// A quote's lines copied into a new quote (duplicate, M10.8 request again). Override and custom
+// prices are in the old currency: in another currency they're dropped (custom lines entirely).
+// A percentage discount still makes sense.
+const copyLines = (lines: QuoteLine[], sameCurrency: boolean): DraftLineInput[] =>
+  lines.flatMap((line): DraftLineInput[] => {
+    const copy = toLineInput(line);
+    if (sameCurrency) return [copy];
+    return "variantId" in copy ? [{ ...copy, overridePrice: null }] : [];
+  });
+
 const lineProblems = (
   price: VariantPrice,
   quantity: number,
@@ -313,14 +323,8 @@ const duplicateQuote = async (actor: StaffActor, sourceId: string) => {
 
   // Shopify first, outside the transaction: today's contact, currency and prices.
   const fields = await quoteFields(actor, source.companyLocationId);
-  // Override and custom prices are in the old currency: drop them (custom lines count as
-  // dropped). A percentage discount still makes sense.
   const sameCurrency = fields.currencyCode === source.currencyCode;
-  const input = from.lines.flatMap((line): DraftLineInput[] => {
-    const copy = toLineInput(line);
-    if (sameCurrency) return [copy];
-    return "variantId" in copy ? [{ ...copy, overridePrice: null }] : [];
-  });
+  const input = copyLines(from.lines, sameCurrency);
   const { lines, totals: quoteTotals } = await priceLines(
     actor.admin,
     actor.shop,
@@ -405,6 +409,7 @@ const diffVersions = (before: { lines: DiffLine[] }, after: { lines: DiffLine[] 
 };
 
 export {
+  copyLines,
   diffVersions,
   duplicateQuote,
   lineProblems,

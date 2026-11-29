@@ -28,6 +28,7 @@ import { saveBranding, saveGeneralSettings } from "../models/shop.server";
 import { setRole } from "../models/staff.server";
 import { giveUpInvoice, giveUpSync, requestSync, sendQuote } from "../models/sync.server";
 import { duplicateQuote, refreshPrices, reviseQuote, saveDraftLines } from "../models/version.server";
+import { requestQuoteAgain } from "../models/quote-request.server";
 import { processWebhook } from "../models/webhooks.server";
 import { staff, testQuote, testShop } from "./factories";
 import { fakeShopify } from "./fake-shopify";
@@ -93,6 +94,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "public-quote.notFound": NA("pure"),
   "public-quote.recordView": NA("takes a quote already found by findPublicQuote"),
   "quote-request.createRequestedQuote": NA("creates; location checked against the buyer in Shopify"),
+  "quote-request.requestQuoteAgain": HERE,
   "quote-request.requestQuoteFromStorefront": "quote-request.server.test.ts",
   "quote.assignQuote": HERE,
   "quote.bulkQuoteAction": HERE,
@@ -140,6 +142,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "sync.runSendInvoice": NA("job; shop from our own job data"),
   "sync.runSync": "sync.server.test.ts",
   "sync.sendQuote": HERE,
+  "version.copyLines": NA("pure"),
   "version.diffVersions": NA("pure"),
   "version.duplicateQuote": HERE,
   "version.lineProblems": NA("pure"),
@@ -232,6 +235,7 @@ describe("shop B can't touch shop A's quote", () => {
     ["loadQuotePdfData", () => loadQuotePdfData(shopify.admin, SHOP_B, QUOTE_A), NotFoundError],
     ["customerAction", () => customerAction(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "decline", "no"), NotFoundError],
     ["customerSetPoNumber", () => customerSetPoNumber(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "PO-B"), NotFoundError],
+    ["requestQuoteAgain", () => requestQuoteAgain(shopify.admin, customerB(), ["gid://shopify/Company/1"], QUOTE_A, ""), NotFoundError],
   ];
 
   test.each(rejected)("%s is refused", async (_name, call, error) => {
@@ -273,7 +277,7 @@ describe("shop B can't touch shop A's quote", () => {
   test("lists and history of shop B don't show shop A's quote", async () => {
     expect((await listQuotes(SHOP_B)).quotes).toEqual([]);
     expect(await quoteHistory(SHOP_B, QUOTE_A)).toEqual([]);
-    expect(await listCustomerQuotes(SHOP_B, ["gid://shopify/Company/1"])).toEqual([]);
+    expect((await listCustomerQuotes(SHOP_B, ["gid://shopify/Company/1"])).quotes).toEqual([]);
     // …while shop A sees them (the setup is right).
     expect((await listQuotes(SHOP_A)).quotes.map((quote) => quote.id)).toEqual([QUOTE_A]);
     expect(await quoteHistory(SHOP_A, QUOTE_A)).toHaveLength(1);

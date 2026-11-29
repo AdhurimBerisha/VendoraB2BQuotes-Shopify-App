@@ -8,8 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 // `shopify app dev` prints; don't commit that line (the tunnel changes every run).
 const BACKENDS: Record<string, string> = {
   "998fc0d45282e0a52c16dea36aaf686b": "https://vendora-xxys.onrender.com", // vendora (production)
-  b278ef44271f858d91b9874d5698fdc9: "https://vendora-staging-f4u9.onrender.com", // Vendora Staging
-};
+  b278ef44271f858d91b9874d5698fdc9: "https://vendora-staging-f4u9.onrender.com", // Vendora Staging};
 
 const backendFor = (token: string) => {
   const payload = token.split(".")[1] ?? "";
@@ -20,7 +19,7 @@ const backendFor = (token: string) => {
   return url;
 };
 
-// Shape of GET /api/customer/quotes (app/models/customer-quotes.server.ts).
+// Shape of the items of GET /api/customer/quotes?view= (app/models/customer-quotes.server.ts).
 type CustomerQuote = {
   id: string;
   label: string;
@@ -51,6 +50,7 @@ const ReasonModal = (props: {
   heading: string;
   label: string;
   submit: string;
+  optional?: boolean; // M10.8: request again works without a message
   onSubmit: (message: string) => void;
 }) => {
   const [message, setMessage] = useState("");
@@ -67,7 +67,7 @@ const ReasonModal = (props: {
       <s-button
         slot="primary-action"
         variant="primary"
-        disabled={!message.trim()}
+        disabled={!props.optional && !message.trim()}
         commandFor={props.id}
         command="--hide"
         onClick={() => {
@@ -113,21 +113,135 @@ const PoNumberField = (props: { quoteId: string; poNumber: string | null; onSave
   );
 };
 
-const QuotesPage = () => {
+type View = "open" | "past";
+type QuotePage = { quotes: CustomerQuote[]; nextCursor: string | null };
+const PAST = ["ORDERED", "DECLINED", "EXPIRED"];
+
+const QuoteCard = (props: {
+  quote: CustomerQuote;
+  onAction: (action: QuoteAction, message: string) => void;
+  onAgain: (message: string) => void;
+  onSaved: () => void;
+}) => {
   const { translate: t, formatCurrency, formatDate } = shopify.i18n;
-  const [quotes, setQuotes] = useState<CustomerQuote[] | null>(null);
+  const { quote } = props;
+  const sent = quote.status === "SENT";
+  const past = PAST.includes(quote.status);
+  return (
+    <s-section heading={quote.label}>
+      <s-stack direction="block" gap="base">
+        <s-stack direction="inline" gap="base" alignItems="center">
+          <s-badge tone={sent ? "auto" : "neutral"}>{t(`status.${quote.status}`)}</s-badge>
+          {/* Code too, like Shopify's own Orders list ("$862.00 CAD"): "$" alone is ambiguous. */}
+          <s-text type="strong">
+            {formatCurrency(Number(quote.total), { currency: quote.currencyCode })} {quote.currencyCode}
+          </s-text>
+          {quote.expiresAt && (
+            <s-text>{t("validUntil", { date: formatDate(new Date(quote.expiresAt), { timeZone: quote.timeZone }) })}</s-text>
+          )}
+        </s-stack>
+        {quote.paymentTerms && (
+          <s-text>
+            {quote.paymentTerms.depositPct
+              ? t("paymentTermsDeposit", { terms: quote.paymentTerms.name, pct: quote.paymentTerms.depositPct })
+              : t("paymentTerms", { terms: quote.paymentTerms.name })}
+          </s-text>
+        )}
+        {sent && <PoNumberField quoteId={quote.id} poNumber={quote.poNumber} onSaved={props.onSaved} />}
+        <s-button-group>
+          {sent && quote.invoiceUrl && (
+            <s-button slot="primary-action" variant="primary" href={quote.invoiceUrl}>
+              {t("accept")}
+            </s-button>
+          )}
+          {past && (
+            <s-button slot="primary-action" variant="secondary" commandFor={`again-${quote.id}`} command="--show">
+              {t("requestAgain")}
+            </s-button>
+          )}
+          {quote.pdfUrl && (
+            <s-button slot="secondary-actions" variant="secondary" href={quote.pdfUrl} target="_blank">
+              {t("downloadPdf")}
+            </s-button>
+          )}
+          {sent && (
+            <s-button slot="secondary-actions" variant="secondary" commandFor={`changes-${quote.id}`} command="--show">
+              {t("requestChanges")}
+            </s-button>
+          )}
+          {sent && (
+            <s-button slot="secondary-actions" variant="secondary" tone="critical" commandFor={`decline-${quote.id}`} command="--show">
+              {t("decline")}
+            </s-button>
+          )}
+        </s-button-group>
+      </s-stack>
+      {sent && (
+        <>
+          <ReasonModal
+            id={`changes-${quote.id}`}
+            heading={t("changesTitle")}
+            label={t("whatToChange")}
+            submit={t("send")}
+            onSubmit={(message) => props.onAction("changes", message)}
+          />
+          <ReasonModal
+            id={`decline-${quote.id}`}
+            heading={t("declineTitle")}
+            label={t("reason")}
+            submit={t("decline")}
+            onSubmit={(message) => props.onAction("decline", message)}
+          />
+        </>
+      )}
+      {past && (
+        <ReasonModal
+          id={`again-${quote.id}`}
+          heading={t("againTitle", { label: quote.label })}
+          label={t("againMessage")}
+          submit={t("send")}
+          optional
+          onSubmit={props.onAgain}
+        />
+      )}
+    </s-section>
+  );
+};
+
+// M10.8: open quotes first, then past ones; each section loads 20 at a time.
+const QuotesPage = () => {
+  const { translate: t } = shopify.i18n;
+  const [pages, setPages] = useState<Record<View, QuotePage | null>>({ open: null, past: null });
   const [loadFailed, setLoadFailed] = useState(false);
+  const [loadingMore, setLoadingMore] = useState<View | null>(null);
+
+  const fetchPage = (view: View, cursor?: string): Promise<QuotePage> =>
+    api(`/api/customer/quotes?view=${view}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
 
   const load = () =>
-    api("/api/customer/quotes")
-      .then((data: CustomerQuote[]) => {
-        setQuotes(data);
+    Promise.all([fetchPage("open"), fetchPage("past")])
+      .then(([open, past]) => {
+        setPages({ open, past });
         setLoadFailed(false);
       })
       .catch((error) => {
         console.error("Vendora quotes failed to load", error);
         setLoadFailed(true);
       });
+
+  const showMore = async (view: View) => {
+    const current = pages[view];
+    if (!current?.nextCursor) return;
+    setLoadingMore(view);
+    try {
+      const next = await fetchPage(view, current.nextCursor);
+      setPages((previous) => ({ ...previous, [view]: { quotes: [...current.quotes, ...next.quotes], nextCursor: next.nextCursor } }));
+    } catch (error) {
+      console.error("Vendora quotes failed to load more", error);
+      shopify.toast.show(t("loadError"));
+    }
+    setLoadingMore(null);
+  };
 
   useEffect(() => {
     load();
@@ -144,75 +258,54 @@ const QuotesPage = () => {
     await load();
   };
 
+  // The new quote is a draft for staff; it shows up here once they send it.
+  const again = async (id: string, message: string) => {
+    try {
+      const data: { quoteLabel: string } = await api(`/api/customer/quotes/${id}`, {
+        method: "POST",
+        body: JSON.stringify({ action: "again", message }),
+      });
+      shopify.toast.show(t("againSent", { label: data.quoteLabel }));
+    } catch (error) {
+      console.error("Vendora request again failed", error);
+      shopify.toast.show(t(String(error).includes("429") ? "againLimited" : "actionError"));
+    }
+  };
+
+  const section = (view: View) => {
+    const page = pages[view];
+    if (!page || page.quotes.length === 0) return null;
+    return (
+      <s-section heading={t(view === "open" ? "openQuotes" : "pastQuotes")}>
+        <s-stack direction="block" gap="base">
+          {page.quotes.map((quote) => (
+            <QuoteCard
+              key={quote.id}
+              quote={quote}
+              onAction={(action, message) => act(quote.id, action, message)}
+              onAgain={(message) => again(quote.id, message)}
+              onSaved={load}
+            />
+          ))}
+          {page.nextCursor && (
+            <s-button variant="secondary" loading={loadingMore === view} onClick={() => showMore(view)}>
+              {t("showMore")}
+            </s-button>
+          )}
+        </s-stack>
+      </s-section>
+    );
+  };
+
+  const loaded = pages.open !== null && pages.past !== null;
+  const empty = loaded && pages.open?.quotes.length === 0 && pages.past?.quotes.length === 0;
   return (
     <s-page heading={t("title")}>
       {loadFailed && <s-banner tone="critical">{t("loadError")}</s-banner>}
-      {quotes === null && !loadFailed && <s-spinner accessibilityLabel={t("loading")}></s-spinner>}
-      {quotes?.length === 0 && <s-paragraph>{t("empty")}</s-paragraph>}
-      {quotes?.map((quote) => (
-        <s-section key={quote.id} heading={quote.label}>
-          <s-stack direction="block" gap="base">
-            <s-stack direction="inline" gap="base" alignItems="center">
-              <s-badge tone={quote.status === "SENT" ? "auto" : "neutral"}>{t(`status.${quote.status}`)}</s-badge>
-              {/* Code too, like Shopify's own Orders list ("$862.00 CAD"): "$" alone is ambiguous. */}
-              <s-text type="strong">
-                {formatCurrency(Number(quote.total), { currency: quote.currencyCode })} {quote.currencyCode}
-              </s-text>
-              {quote.expiresAt && (
-                <s-text>{t("validUntil", { date: formatDate(new Date(quote.expiresAt), { timeZone: quote.timeZone }) })}</s-text>
-              )}
-            </s-stack>
-            {quote.paymentTerms && (
-              <s-text>
-                {quote.paymentTerms.depositPct
-                  ? t("paymentTermsDeposit", { terms: quote.paymentTerms.name, pct: quote.paymentTerms.depositPct })
-                  : t("paymentTerms", { terms: quote.paymentTerms.name })}
-              </s-text>
-            )}
-            {quote.status === "SENT" && <PoNumberField quoteId={quote.id} poNumber={quote.poNumber} onSaved={load} />}
-            <s-button-group>
-              {quote.status === "SENT" && quote.invoiceUrl && (
-                <s-button slot="primary-action" variant="primary" href={quote.invoiceUrl}>
-                  {t("accept")}
-                </s-button>
-              )}
-              {quote.pdfUrl && (
-                <s-button slot="secondary-actions" variant="secondary" href={quote.pdfUrl} target="_blank">
-                  {t("downloadPdf")}
-                </s-button>
-              )}
-              {quote.status === "SENT" && (
-                <s-button slot="secondary-actions" variant="secondary" commandFor={`changes-${quote.id}`} command="--show">
-                  {t("requestChanges")}
-                </s-button>
-              )}
-              {quote.status === "SENT" && (
-                <s-button slot="secondary-actions" variant="secondary" tone="critical" commandFor={`decline-${quote.id}`} command="--show">
-                  {t("decline")}
-                </s-button>
-              )}
-            </s-button-group>
-          </s-stack>
-          {quote.status === "SENT" && (
-            <>
-              <ReasonModal
-                id={`changes-${quote.id}`}
-                heading={t("changesTitle")}
-                label={t("whatToChange")}
-                submit={t("send")}
-                onSubmit={(message) => act(quote.id, "changes", message)}
-              />
-              <ReasonModal
-                id={`decline-${quote.id}`}
-                heading={t("declineTitle")}
-                label={t("reason")}
-                submit={t("decline")}
-                onSubmit={(message) => act(quote.id, "decline", message)}
-              />
-            </>
-          )}
-        </s-section>
-      ))}
+      {!loaded && !loadFailed && <s-spinner accessibilityLabel={t("loading")}></s-spinner>}
+      {empty && <s-paragraph>{t("empty")}</s-paragraph>}
+      {section("open")}
+      {section("past")}
     </s-page>
   );
 };

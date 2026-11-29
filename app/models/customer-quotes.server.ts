@@ -13,7 +13,11 @@ import { recordView } from "./public-quote.server";
 import { savePoNumber, transition } from "./quote.server";
 
 // Buyers in the customer account "Quotes" page (M3.4). Drafts and internal states stay hidden.
-const VISIBLE = ["SENT", "ORDERED", "DECLINED", "EXPIRED"];
+// M10.8: the page shows open (SENT) and past quotes in two sections, a page of 20 at a time.
+const VIEWS = { open: ["SENT"], past: ["ORDERED", "DECLINED", "EXPIRED"] } as const;
+const VISIBLE = [...VIEWS.open, ...VIEWS.past];
+const PAGE = 20;
+type CustomerView = keyof typeof VIEWS;
 const DAY_MS = 86_400_000;
 
 type CustomerQuote = {
@@ -45,27 +49,36 @@ const authenticateCustomer = async (request: Request) => {
   const { admin } = await unauthenticated.admin(shop);
   const companyIds = await companyIdsForCustomer(admin, customerId);
   const actor: CustomerActor = { type: "CUSTOMER", shop, customerId };
-  return { actor, companyIds, cors };
+  return { actor, admin, companyIds, cors };
 };
 
 // No internal notes, attention items or rep details: only what the buyer already received.
-const listCustomerQuotes = async (shop: string, companyIds: string[]): Promise<CustomerQuote[]> => {
-  if (companyIds.length === 0) return [];
-  const [shopRow, quotes] = await Promise.all([
+// Without a view: the last 50 of all (extensions before M10.8 call it that way).
+const listCustomerQuotes = async (
+  shop: string,
+  companyIds: string[],
+  page: { view: CustomerView; cursor?: string } | null = null,
+): Promise<{ quotes: CustomerQuote[]; nextCursor: string | null }> => {
+  if (companyIds.length === 0) return { quotes: [], nextCursor: null };
+  const take = page ? PAGE : 50;
+  const [shopRow, rows] = await Promise.all([
     db.shop.findUniqueOrThrow({ where: { id: shop } }),
     db.quote.findMany({
-      where: { shop, companyId: { in: companyIds }, status: { in: VISIBLE } },
+      where: { shop, companyId: { in: companyIds }, status: { in: page ? [...VIEWS[page.view]] : VISIBLE } },
       include: { currentVersion: { select: { total: true, versionNumber: true } } },
-      orderBy: { updatedAt: "desc" },
-      take: 50,
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      take: take + 1,
+      ...(page?.cursor ? { cursor: { id: page.cursor }, skip: 1 } : {}),
     }),
   ]);
+  const quotes = rows.slice(0, take);
+  const nextCursor = page && rows.length > take ? quotes[take - 1].id : null;
   // M10.3: opening this page shows the buyer every quote waiting for them, so it counts as a view.
   for (const quote of quotes) {
     if (quote.status === "SENT") await recordView(quote, quote.currentVersion?.versionNumber ?? 1, "account");
   }
   const now = Date.now();
-  return quotes.map((quote) => {
+  const list = quotes.map((quote) => {
     // The signed link stops working 7 days after expiry (M3.2); don't offer a dead link.
     const linkAlive = !quote.expiresAt || quote.expiresAt.getTime() + 7 * DAY_MS > now;
     return {
@@ -89,6 +102,7 @@ const listCustomerQuotes = async (shop: string, companyIds: string[]): Promise<C
         : null,
     };
   });
+  return { quotes: list, nextCursor };
 };
 
 // Decline (→ DECLINED, draft order deleted) or request changes (stays SENT, needs attention).
@@ -141,4 +155,4 @@ const customerSetPoNumber = async (actor: CustomerActor, companyIds: string[], q
 };
 
 export { authenticateCustomer, customerAction, customerSetPoNumber, listCustomerQuotes, shopFromDest };
-export type { CustomerAction, CustomerQuote };
+export type { CustomerAction, CustomerQuote, CustomerView };
