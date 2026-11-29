@@ -116,6 +116,8 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "quote.transition": HERE,
   "quote.viewFilters": NA("builds conditions; notViewed SQL filters by shop and quoteWhere always sets shop"),
   "quote.viewQuery": NA("pure"),
+  "reports.quoteReport": "reports.server.test.ts",
+  "reports.reportCurrencies": NA("by the given shop"),
   "shop.brandingFromForm": NA("pure"),
   "shop.generalSettingsFromForm": NA("pure"),
   "shop.getShop": NA("by the session's shop"),
