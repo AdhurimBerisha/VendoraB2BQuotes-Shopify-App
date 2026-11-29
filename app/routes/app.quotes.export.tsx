@@ -85,9 +85,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const shop = await getShop(actor.shop);
   const prefix = shop?.quotePrefix ?? "Q-";
   const search = await searchFilters(actor, filters.q, prefix);
+  // M10.7: ?ids=a,b,c exports only the quotes selected on the list (one page, ≤ 100).
+  const ids = params.get("ids")?.split(",").filter(Boolean).slice(0, 100);
+  const and = [...(await viewFilters(actor, filters, shop)), ...(ids ? [{ id: { in: ids } }] : [])];
 
   const quotes = await db.quote.findMany({
-    where: quoteWhere(actor.shop, { ...search, status: filters.status, and: await viewFilters(actor, filters, shop) }),
+    where: quoteWhere(actor.shop, { ...search, status: filters.status, and }),
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
     take: MAX_ROWS,
     include: { currentVersion: { select: { id: true, versionNumber: true, subtotal: true, total: true } } },
@@ -119,7 +122,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   // escapeFormulae: a company name starting with = + - @ must not run as a spreadsheet formula.
   const csv = Papa.unparse(rows, { escapeFormulae: true });
-  logger.info({ shop: actor.shop, quotes: quotes.length, rows: rows.length, withLines }, "quotes exported");
+  logger.info({ shop: actor.shop, quotes: quotes.length, rows: rows.length, withLines, selection: !!ids }, "quotes exported");
   // M5.4: exports are the access log for protected customer data (who took which data out, when).
   await audit(db, actor, null, "data.exported", { quotes: quotes.length, rows: rows.length, withLines });
   return new Response(`\uFEFF${csv}`, {

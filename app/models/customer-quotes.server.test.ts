@@ -90,7 +90,7 @@ test("lists only the buyer's companies' sent and closed quotes, without internal
   await testQuote(SHOP, { overrides: { status: "APPROVED" } });
   await testQuote(SHOP, { overrides: { status: "SENT", companyId: COMPANY_B } });
 
-  const quotes = await listCustomerQuotes(SHOP, [COMPANY_A]);
+  const { quotes } = await listCustomerQuotes(SHOP, [COMPANY_A]);
   expect(quotes.map((quote) => quote.id).sort()).toEqual(expect.arrayContaining(visible.map((quote) => quote.id)));
   expect(quotes.every((quote) => ["SENT", "ORDERED", "DECLINED", "EXPIRED"].includes(quote.status))).toBe(true);
   const first = quotes.find((quote) => quote.id === visible[0].id);
@@ -99,7 +99,7 @@ test("lists only the buyer's companies' sent and closed quotes, without internal
   expect(Object.keys(first ?? {})).not.toContain("internalNote");
   expect(Object.keys(first ?? {})).not.toContain("attention");
   expect(JSON.stringify(quotes)).not.toMatch(/unitCost|margin/i); // M10.2: costs never reach the buyer
-  expect(await listCustomerQuotes(SHOP, [])).toEqual([]);
+  expect(await listCustomerQuotes(SHOP, [])).toEqual({ quotes: [], nextCursor: null });
 });
 
 test("M10.3: opening the list is an 'account' view of each SENT quote, once per hour", async () => {
@@ -118,7 +118,7 @@ test("M10.3: opening the list is an 'account' view of each SENT quote, once per 
 
 test("M10.4: the list carries the quote's payment terms", async () => {
   const termed = await sentQuote({ paymentTermsName: "Due on receipt" });
-  const listed = (await listCustomerQuotes(SHOP, [COMPANY_A])).find((quote) => quote.id === termed.id);
+  const listed = (await listCustomerQuotes(SHOP, [COMPANY_A])).quotes.find((quote) => quote.id === termed.id);
   expect(listed?.paymentTerms).toEqual({ name: "Due on receipt", depositPct: null });
 });
 
@@ -172,10 +172,25 @@ test("M9.3: the buyer saves a PO number on a SENT quote (no draft order → no S
   expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).poNumber).toBe("PO-555");
   const event = await db.auditEvent.findFirstOrThrow({ where: { shop: SHOP, quoteId: quote.id, action: "quote.po_number_set" } });
   expect([event.actorType, event.actorId]).toEqual(["CUSTOMER", "gid://shopify/Customer/1"]);
-  expect((await listCustomerQuotes(SHOP, [COMPANY_A])).find((item) => item.id === quote.id)?.poNumber).toBe("PO-555");
+  expect((await listCustomerQuotes(SHOP, [COMPANY_A])).quotes.find((item) => item.id === quote.id)?.poNumber).toBe("PO-555");
 
   await expect(customerSetPoNumber(actor, [COMPANY_B], quote.id, "PO-1")).rejects.toMatchObject({ status: 404 });
   await db.quote.update({ where: { id: quote.id }, data: { status: "ORDERED" } });
   await expect(customerSetPoNumber(actor, [COMPANY_A], quote.id, "PO-1")).rejects.toMatchObject({ status: 409 });
 });
 
+test("M10.8: open and past views page 20 at a time, newest first", async () => {
+  const company = "gid://shopify/Company/810";
+  const past = [];
+  for (let i = 0; i < 21; i++) past.push(await testQuote(SHOP, { overrides: { status: i % 2 ? "ORDERED" : "EXPIRED", companyId: company } }));
+  const open = await testQuote(SHOP, { overrides: { status: "SENT", companyId: company } });
+  await testQuote(SHOP, { overrides: { status: "DRAFT", companyId: company } });
+
+  const first = await listCustomerQuotes(SHOP, [company], { view: "past" });
+  expect(first.quotes).toHaveLength(20);
+  expect(first.quotes[0].id).toBe(past[20].id); // newest first
+  const second = await listCustomerQuotes(SHOP, [company], { view: "past", cursor: first.nextCursor ?? "" });
+  expect(second).toMatchObject({ nextCursor: null });
+  expect(second.quotes.map((quote) => quote.id)).toEqual([past[0].id]);
+  expect(await listCustomerQuotes(SHOP, [company], { view: "open" })).toMatchObject({ quotes: [{ id: open.id }], nextCursor: null });
+});

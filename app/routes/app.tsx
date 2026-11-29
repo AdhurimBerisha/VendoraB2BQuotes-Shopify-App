@@ -31,19 +31,20 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     // Admin language: ?locale= on the first load, else the staff member's saved locale.
     locale: pickLocale(new URL(request.url).searchParams.get("locale") ?? actor.locale),
     showJobs: can(actor, "jobs.retry"),
+    showReports: can(actor, "export.all"), // M10.9
     // M4.2 degraded mode: nothing is blocked, jobs keep retrying; staff just know why it's slow.
     degraded: { shopify: isDegraded("shopify"), email: isDegraded("email") },
   };
 };
 
 export default function App() {
-  const { apiKey, locale, showJobs, degraded, storeChanged } = useLoaderData<typeof loader>();
+  const { apiKey, locale, showJobs, showReports, degraded, storeChanged } = useLoaderData<typeof loader>();
   const i18n = useMemo(() => createI18n(locale), [locale]);
 
   return (
     <AppProvider apiKey={apiKey}>
       <I18nextProvider i18n={i18n}>
-        <Nav showJobs={showJobs} />
+        <Nav showJobs={showJobs} showReports={showReports} />
         <StoreChangedBanner storeChanged={storeChanged} />
         <DegradedBanner degraded={degraded} />
         <Outlet />
@@ -52,12 +53,13 @@ export default function App() {
   );
 }
 
-function Nav({ showJobs }: { showJobs: boolean }) {
+function Nav({ showJobs, showReports }: { showJobs: boolean; showReports: boolean }) {
   const { t } = useTranslation();
   return (
     <s-app-nav>
       <s-link href="/app">{t("nav.dashboard")}</s-link>
       <s-link href="/app/quotes">{t("nav.quotes")}</s-link>
+      {showReports && <s-link href="/app/reports">{t("nav.reports")}</s-link>}
       {showJobs && <s-link href="/app/jobs">{t("nav.jobs")}</s-link>}
       <s-link href="/app/settings">{t("nav.settings")}</s-link>
       <s-link href="/app/help">{t("nav.help")}</s-link>

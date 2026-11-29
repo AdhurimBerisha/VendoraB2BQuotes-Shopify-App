@@ -12,6 +12,8 @@ import { listFailedJobs, retryFailedJob } from "../models/jobs.server";
 import { loadQuotePdfData } from "../models/pdf.server";
 import { redactCustomer, redactShop } from "../models/privacy.server";
 import {
+  assignQuote,
+  bulkQuoteAction,
   cancelQuote,
   createQuote,
   expireQuote,
@@ -26,6 +28,7 @@ import { saveBranding, saveGeneralSettings } from "../models/shop.server";
 import { setRole } from "../models/staff.server";
 import { giveUpInvoice, giveUpSync, requestSync, sendQuote } from "../models/sync.server";
 import { duplicateQuote, refreshPrices, reviseQuote, saveDraftLines } from "../models/version.server";
+import { requestQuoteAgain } from "../models/quote-request.server";
 import { processWebhook } from "../models/webhooks.server";
 import { staff, testQuote, testShop } from "./factories";
 import { fakeShopify } from "./fake-shopify";
@@ -91,7 +94,10 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "public-quote.notFound": NA("pure"),
   "public-quote.recordView": NA("takes a quote already found by findPublicQuote"),
   "quote-request.createRequestedQuote": NA("creates; location checked against the buyer in Shopify"),
+  "quote-request.requestQuoteAgain": HERE,
   "quote-request.requestQuoteFromStorefront": "quote-request.server.test.ts",
+  "quote.assignQuote": HERE,
+  "quote.bulkQuoteAction": HERE,
   "quote.cancelQuote": HERE,
   "quote.createQuote": NA("creates; location read with the shop's own admin client"),
   "quote.expireQuote": HERE,
@@ -110,6 +116,8 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "quote.transition": HERE,
   "quote.viewFilters": NA("builds conditions; notViewed SQL filters by shop and quoteWhere always sets shop"),
   "quote.viewQuery": NA("pure"),
+  "reports.quoteReport": "reports.server.test.ts",
+  "reports.reportCurrencies": NA("by the given shop"),
   "shop.brandingFromForm": NA("pure"),
   "shop.generalSettingsFromForm": NA("pure"),
   "shop.getShop": NA("by the session's shop"),
@@ -136,6 +144,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "sync.runSendInvoice": NA("job; shop from our own job data"),
   "sync.runSync": "sync.server.test.ts",
   "sync.sendQuote": HERE,
+  "version.copyLines": NA("pure"),
   "version.diffVersions": NA("pure"),
   "version.duplicateQuote": HERE,
   "version.lineProblems": NA("pure"),
@@ -170,6 +179,7 @@ const snapshot = () =>
       syncStatus: true,
       attention: true,
       expiresAt: true,
+      assignedToUserId: true,
       currentVersionId: true,
       contactCustomerId: true,
       shopifyUpdatedAt: true,
@@ -180,6 +190,8 @@ const snapshot = () =>
 beforeAll(async () => {
   SHOP_A = (await testShop()).id;
   SHOP_B = (await testShop()).id;
+  // A rep in shop B, so assignQuote gets past its staff check and must stop at the quote.
+  await db.staffMember.create({ data: { shop: SHOP_B, shopifyUserId: 5n, displayName: "Rep B", role: "REP" } });
   const quote = await testQuote(SHOP_A, {
     overrides: {
       status: "PENDING_APPROVAL",
@@ -206,6 +218,7 @@ describe("shop B can't touch shop A's quote", () => {
   // Every call must fail; NotFoundError where the function looks the quote up first.
   const rejected: [string, () => Promise<unknown>, new (...args: never[]) => Error][] = [
     ["getQuote", () => getQuote(SHOP_B, QUOTE_A), NotFoundError],
+    ["assignQuote", () => assignQuote(actorB(), QUOTE_A, 5n), NotFoundError],
     ["cancelQuote", () => cancelQuote(actorB(), QUOTE_A), NotFoundError],
     ["setExpiry", () => setExpiry(actorB(), QUOTE_A, "2099-06-01"), Error],
     ["setPoNumber", () => setPoNumber(actorB(), QUOTE_A, "PO-B"), NotFoundError],
@@ -224,6 +237,7 @@ describe("shop B can't touch shop A's quote", () => {
     ["loadQuotePdfData", () => loadQuotePdfData(shopify.admin, SHOP_B, QUOTE_A), NotFoundError],
     ["customerAction", () => customerAction(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "decline", "no"), NotFoundError],
     ["customerSetPoNumber", () => customerSetPoNumber(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "PO-B"), NotFoundError],
+    ["requestQuoteAgain", () => requestQuoteAgain(shopify.admin, customerB(), ["gid://shopify/Company/1"], QUOTE_A, ""), NotFoundError],
   ];
 
   test.each(rejected)("%s is refused", async (_name, call, error) => {
@@ -235,6 +249,10 @@ describe("shop B can't touch shop A's quote", () => {
   // Functions that quietly do nothing for an id they don't own.
   const ignored: [string, () => Promise<unknown>][] = [
     ["expireQuote", () => expireQuote(SHOP_B, QUOTE_A, new Date("2100-01-01"))],
+    // Bulk actions skip (count as not found) instead of throwing.
+    ["bulkQuoteAction assign", () => bulkQuoteAction(actorB(), [QUOTE_A], { op: "assign", userId: 5n })],
+    ["bulkQuoteAction extend", () => bulkQuoteAction(actorB(), [QUOTE_A], { op: "extend", days: 5 })],
+    ["bulkQuoteAction cancel", () => bulkQuoteAction(actorB(), [QUOTE_A], { op: "cancel" })],
     ["giveUpSync", () => giveUpSync(SHOP_B, QUOTE_A, "boom")],
     ["giveUpInvoice", () => giveUpInvoice({ shop: SHOP_B, quoteId: QUOTE_A, versionId: "x", message: "" }, "boom")],
     ["redactCustomer", () => redactCustomer(SHOP_B, 1)],
@@ -261,7 +279,7 @@ describe("shop B can't touch shop A's quote", () => {
   test("lists and history of shop B don't show shop A's quote", async () => {
     expect((await listQuotes(SHOP_B)).quotes).toEqual([]);
     expect(await quoteHistory(SHOP_B, QUOTE_A)).toEqual([]);
-    expect(await listCustomerQuotes(SHOP_B, ["gid://shopify/Company/1"])).toEqual([]);
+    expect((await listCustomerQuotes(SHOP_B, ["gid://shopify/Company/1"])).quotes).toEqual([]);
     // …while shop A sees them (the setup is right).
     expect((await listQuotes(SHOP_A)).quotes.map((quote) => quote.id)).toEqual([QUOTE_A]);
     expect(await quoteHistory(SHOP_A, QUOTE_A)).toHaveLength(1);
@@ -272,6 +290,7 @@ test("a VIEWER can't call any function that changes data", async () => {
   const viewer = viewerA();
   const calls: [string, () => Promise<unknown>][] = [
     ["createQuote", () => createQuote(viewer, { locationId: "gid://shopify/CompanyLocation/1" })],
+    ["assignQuote", () => assignQuote(viewer, QUOTE_A, 7n)],
     ["cancelQuote", () => cancelQuote(viewer, QUOTE_A)],
     ["setExpiry", () => setExpiry(viewer, QUOTE_A, "2099-06-01")],
     ["setPoNumber", () => setPoNumber(viewer, QUOTE_A, "PO-V")],

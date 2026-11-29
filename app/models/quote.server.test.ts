@@ -7,6 +7,8 @@ import { fakeShopify } from "../test/fake-shopify";
 import { staff, testQuote, testShop } from "../test/factories";
 import { redactShop } from "./privacy.server";
 import {
+  assignQuote,
+  bulkQuoteAction,
   createQuote,
   getQuote,
   listFiltersSchema,
@@ -358,4 +360,43 @@ test("viewQuery keeps only view filters, in a fixed order", () => {
   );
   expect(viewQuery(new URLSearchParams("status=BOGUS&expiring=500"))).toBe("");
   expect(viewQuery(new URLSearchParams(""))).toBe("");
+});
+
+test("M10.7: bulk actions run each quote through its own function and count what was skipped", async () => {
+  await db.staffMember.createMany({
+    data: [
+      { shop: SHOP, shopifyUserId: 7n, displayName: "Rep Seven", role: "REP" },
+      { shop: SHOP, shopifyUserId: 8n, displayName: "Viewer Eight", role: "VIEWER" },
+    ],
+  });
+  const draft = await testQuote(SHOP);
+  const ordered = await testQuote(SHOP, { overrides: { status: "ORDERED" } });
+  const ids = [draft.id, ordered.id, "not-a-quote"];
+
+  // Reassign works in any status; an unknown id is skipped as not found.
+  expect(await bulkQuoteAction(actor(), ids, { op: "assign", userId: 7n })).toEqual({
+    done: 2,
+    skipped: [{ key: "errors.notFound", count: 1 }],
+  });
+  expect((await getQuote(SHOP, ordered.id)).assignedToUserId).toBe(7n);
+  await expect(assignQuote(actor(), draft.id, 8n)).rejects.toThrow("quote.errors.cantAssign");
+
+  // Expiry only moves on open quotes.
+  expect(await bulkQuoteAction(actor(), [draft.id, ordered.id], { op: "extend", days: 10 })).toEqual({
+    done: 1,
+    skipped: [{ key: "quote.errors.invalidTransition", count: 1 }],
+  });
+  expect((await getQuote(SHOP, draft.id)).expiresAt!.getTime()).toBeGreaterThan(Date.now() + 9 * 86_400_000);
+
+  // A rep may cancel only their own quotes (draft is assigned to 7n now, the rep below is 9n).
+  const rep = staff(SHOP, shopify.admin, "REP", 9n);
+  expect(await bulkQuoteAction(rep, [draft.id], { op: "cancel" })).toEqual({
+    done: 0,
+    skipped: [{ key: "errors.forbidden", count: 1 }],
+  });
+  expect(await bulkQuoteAction(actor(), [draft.id, ordered.id], { op: "cancel" })).toEqual({
+    done: 1,
+    skipped: [{ key: "quote.errors.invalidTransition", count: 1 }],
+  });
+  expect((await getQuote(SHOP, draft.id)).status).toBe("CANCELLED");
 });
