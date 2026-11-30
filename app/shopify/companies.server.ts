@@ -47,7 +47,7 @@ const getContact = async (admin: AdminApiContext, id: string) => {
     admin.graphql(
       `#graphql
       query VendoraContact($id: ID!) {
-        companyContact(id: $id) { id customer { id displayName defaultEmailAddress { emailAddress } } }
+        companyContact(id: $id) { id company { id } customer { id displayName defaultEmailAddress { emailAddress } } }
       }`,
       { variables: { id } },
     ),

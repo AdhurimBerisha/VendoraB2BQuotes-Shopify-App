@@ -1,0 +1,8 @@
+# Returned by app/routes/flow.create-quote.tsx; the quoted descriptions are shown to merchants in Flow.
+"The quote the action created."
+type CreatedQuote {
+  "The quote's number, for example Q-1001."
+  number: String!
+  "The quote in Vendora (Shopify admin)."
+  url: String!
+}

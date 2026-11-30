@@ -5,16 +5,17 @@ import { z } from "zod";
 import db from "../db.server";
 import { ConflictError, ForbiddenError, NotFoundError, UserError } from "../lib/errors";
 import { getBoss } from "../jobs/queue.server";
-import { contactIdForLocation, getCompanyLocation } from "../shopify/companies.server";
-import type { CustomerActor, WebhookActor } from "./actor";
+import { contactIdForLocation, getCompanyLocation, getContact } from "../shopify/companies.server";
+import { findVariantsBySku } from "../shopify/products.server";
+import type { CustomerActor, SystemActor, WebhookActor } from "./actor";
 import { audit } from "./audit.server";
 import { notify } from "./notify.server";
 import { insertQuote, locationTerms, quoteLabel } from "./quote.server";
 import { copyLines, type DraftLineInput, lineRows, priceLines } from "./version.server";
 
 // Quotes buyers ask for (M3.5): a submitted checkout (draft order) or the theme's
-// "Request a quote" button; M10.8: "Request again" on a past quote in the customer account.
-// All become an unassigned DRAFT quote and email the managers.
+// "Request a quote" button; M10.8: "Request again" on a past quote in the customer account;
+// M10.10: the Shopify Flow action "Create quote". All become an unassigned DRAFT quote and email the managers.
 type AgainFrom = {
   id: string;
   number: number;
@@ -26,7 +27,8 @@ type AgainFrom = {
 type RequestSource =
   | { kind: "draftOrder"; actor: WebhookActor; draftOrderId: string; skipped: number }
   | { kind: "button"; actor: CustomerActor; message: string | null }
-  | { kind: "again"; actor: CustomerActor; message: string | null; from: AgainFrom };
+  | { kind: "again"; actor: CustomerActor; message: string | null; from: AgainFrom }
+  | { kind: "flow"; actor: SystemActor; message: string | null; runId: string };
 
 type Location = NonNullable<Awaited<ReturnType<typeof getCompanyLocation>>>;
 
@@ -82,8 +84,9 @@ const createRequestedQuote = async (
     if (fromDraft) await tx.quote.update({ where: { id: quote.id }, data: { syncedVersionId: version.id } });
     await audit(tx, source.actor, quote.id, "quote.created", {
       number: quote.number,
-      source: { draftOrder: "storefront", button: "storefront_button", again: "customer_again" }[source.kind],
+      source: { draftOrder: "storefront", button: "storefront_button", again: "customer_again", flow: "flow" }[source.kind],
       ...(fromDraft && { draftOrderId: source.draftOrderId, skipped: source.skipped }),
+      ...(source.kind === "flow" && { flowRunId: source.runId }),
       ...(again && { duplicatedFrom: again.number }),
     });
     if (again) await audit(tx, source.actor, again.id, "quote.requested_again", { to: quote.number });
@@ -184,4 +187,85 @@ const requestQuoteAgain = async (
   return quoteLabel(shopRow?.quotePrefix ?? "Q-", quote.number); // shown to the buyer
 };
 
-export { createRequestedQuote, requestQuoteAgain, requestQuoteFromStorefront };
+// M10.10: the Flow action's "Lines" field, one line each: "SKU, quantity" or "gid://shopify/ProductVariant/1, quantity"
+// (quantity 1 if left out; comma, semicolon or tab). The last separator splits, so a SKU may hold commas.
+const MAX_FLOW_LINES = 100;
+const parseFlowLines = (text: string) => {
+  const rows = text.split(/\r?\n/).map((row) => row.trim()).filter(Boolean);
+  if (rows.length > MAX_FLOW_LINES) throw new UserError("flow.errors.tooManyLines", { max: MAX_FLOW_LINES });
+  return rows.map((row, index) => {
+    const [, ref, quantityText] = /^(.*?)(?:\s*[,;\t]\s*(\S+))?$/.exec(row) ?? [];
+    const quantity = quantityText === undefined ? 1 : Number(quantityText);
+    if (!ref || !Number.isInteger(quantity) || quantity < 1 || quantity > 100_000) {
+      throw new UserError("flow.errors.badLine", { line: index + 1, text: row });
+    }
+    return { ref, quantity };
+  });
+};
+
+// SKUs → variant ids; exact (case-insensitive) match, like the CSV import. Unknown or shared SKUs fail the step.
+const SKU_BATCH = 50;
+const resolveFlowLines = async (admin: AdminApiContext, rows: { ref: string; quantity: number }[]): Promise<DraftLineInput[]> => {
+  const isGid = (ref: string) => ref.startsWith("gid://shopify/ProductVariant/");
+  const skus = [...new Set(rows.filter((row) => !isGid(row.ref)).map((row) => row.ref))];
+  const bySku = new Map<string, string[]>();
+  for (let i = 0; i < skus.length; i += SKU_BATCH) {
+    for (const variant of await findVariantsBySku(admin, skus.slice(i, i + SKU_BATCH))) {
+      const key = (variant.sku ?? "").toLowerCase();
+      bySku.set(key, [...(bySku.get(key) ?? []), variant.id]);
+    }
+  }
+  const unknown = skus.filter((sku) => !bySku.has(sku.toLowerCase()));
+  if (unknown.length) throw new UserError("flow.errors.unknownSkus", { skus: unknown.join(", ") });
+  const shared = skus.filter((sku) => (bySku.get(sku.toLowerCase()) ?? []).length > 1);
+  if (shared.length) throw new UserError("flow.errors.sharedSkus", { skus: shared.join(", ") });
+  return rows.map((row) => ({
+    variantId: isGid(row.ref) ? row.ref : (bySku.get(row.ref.toLowerCase()) ?? [])[0],
+    quantity: row.quantity,
+  }));
+};
+
+// "123" or "gid://shopify/CompanyLocation/123" → the gid; null when it's neither.
+const toGid = (type: string, value: unknown) => {
+  const text = String(value ?? "").trim();
+  if (/^\d+$/.test(text)) return `gid://shopify/${type}/${text}`;
+  return new RegExp(`^gid://shopify/${type}/\\d+$`).test(text) ? text : null;
+};
+
+type FlowProperties = Record<string, unknown>;
+
+// M10.10: the Flow action "Create quote" (extensions/vendora-create-quote). A DRAFT quote at catalog prices
+// for the contact at the location; errors are UserErrors (the route turns them into a failed Flow step).
+// action_run_id makes a retried request return the quote it already made.
+// ponytail: two copies of one run arriving at the same moment could both create; add a unique column if Flow ever does that.
+const createQuoteFromFlow = async (admin: AdminApiContext, shop: string, runId: string, properties: FlowProperties) => {
+  const done = await db.auditEvent.findFirst({
+    where: { shop, action: "quote.created", data: { path: ["flowRunId"], equals: runId } },
+    select: { quoteId: true },
+  });
+  const existing = done?.quoteId ? await db.quote.findFirst({ where: { id: done.quoteId, shop } }) : null;
+  if (existing) {
+    logger.info({ shop, runId, quoteId: existing.id }, "flow create quote: run already done");
+    return existing;
+  }
+
+  const locationId = toGid("CompanyLocation", properties["Company location ID"]);
+  const contactId = toGid("CompanyContact", properties.company_contact_id);
+  if (!locationId) throw new UserError("flow.errors.badLocation");
+  if (!contactId) throw new UserError("flow.errors.contactNotFound");
+  const note = String(properties.Note ?? "").trim().slice(0, 1000) || null;
+  const rows = parseFlowLines(String(properties.Lines ?? ""));
+
+  const [location, contact] = await Promise.all([getCompanyLocation(admin, locationId), getContact(admin, contactId)]);
+  if (!location) throw new UserError("flow.errors.locationNotFound");
+  if (!contact) throw new UserError("flow.errors.contactNotFound");
+  if (contact.company.id !== location.company.id) throw new UserError("flow.errors.contactNotInCompany");
+
+  const input = await resolveFlowLines(admin, rows);
+  const actor: SystemActor = { type: "SYSTEM", shop, reason: "flow" };
+  const quote = await createRequestedQuote(admin, shop, location, contact, input, { kind: "flow", actor, message: note, runId });
+  logger.info({ shop, runId, quoteId: quote.id, lines: input.length }, "flow create quote: done");
+  return quote;
+};
+
+export { createQuoteFromFlow, createRequestedQuote, parseFlowLines, requestQuoteAgain, requestQuoteFromStorefront };

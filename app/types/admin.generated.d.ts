@@ -37,7 +37,7 @@ export type VendoraContactQueryVariables = AdminTypes.Exact<{
 
 export type VendoraContactQuery = { companyContact?: AdminTypes.Maybe<(
     Pick<AdminTypes.CompanyContact, 'id'>
-    & { customer: (
+    & { company: Pick<AdminTypes.Company, 'id'>, customer: (
       Pick<AdminTypes.Customer, 'id' | 'displayName'>
       & { defaultEmailAddress?: AdminTypes.Maybe<Pick<AdminTypes.CustomerEmailAddress, 'emailAddress'>> }
     ) }
@@ -243,7 +243,7 @@ export type VendoraShopInfoQuery = { shop: Pick<AdminTypes.Shop, 'id' | 'name' |
 interface GeneratedQueryTypes {
   "#graphql\n      query VendoraCompanyLocation($id: ID!) {\n        companyLocation(id: $id) {\n          id name currency\n          company { id name mainContact { id customer { id } } }\n          buyerExperienceConfiguration {\n            paymentTermsTemplate { id name }\n            deposit { ... on DepositPercentage { percentage } }\n          }\n          shippingAddress { address1 address2 city zip countryCode zoneCode companyName phone recipient }\n          billingAddress { address1 address2 city zip countryCode zoneCode companyName phone recipient }\n        }\n      }": {return: VendoraCompanyLocationQuery, variables: VendoraCompanyLocationQueryVariables},
   "#graphql\n      query VendoraCompanySearch($query: String, $after: String) {\n        companies(first: 20, after: $after, query: $query, sortKey: NAME) {\n          nodes { id name mainContact { id } locations(first: 50) { nodes { id name currency } } }\n          pageInfo { hasNextPage endCursor }\n        }\n      }": {return: VendoraCompanySearchQuery, variables: VendoraCompanySearchQueryVariables},
-  "#graphql\n      query VendoraContact($id: ID!) {\n        companyContact(id: $id) { id customer { id displayName defaultEmailAddress { emailAddress } } }\n      }": {return: VendoraContactQuery, variables: VendoraContactQueryVariables},
+  "#graphql\n      query VendoraContact($id: ID!) {\n        companyContact(id: $id) { id company { id } customer { id displayName defaultEmailAddress { emailAddress } } }\n      }": {return: VendoraContactQuery, variables: VendoraContactQueryVariables},
   "#graphql\n      query VendoraCompanyNames($ids: [ID!]!) {\n        nodes(ids: $ids) { ... on Company { id name } }\n      }": {return: VendoraCompanyNamesQuery, variables: VendoraCompanyNamesQueryVariables},
   "#graphql\n      query VendoraCustomerCompanies($id: ID!) {\n        customer(id: $id) { companyContactProfiles { id company { id } } }\n      }": {return: VendoraCustomerCompaniesQuery, variables: VendoraCustomerCompaniesQueryVariables},
   "#graphql\n      query VendoraBuyerLocations($id: ID!) {\n        customer(id: $id) {\n          companyContactProfiles { id roleAssignments(first: 100) { nodes { companyLocation { id } } } }\n        }\n      }": {return: VendoraBuyerLocationsQuery, variables: VendoraBuyerLocationsQueryVariables},

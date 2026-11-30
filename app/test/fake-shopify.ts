@@ -255,7 +255,10 @@ const fakeShopify = ({
     }
     if (query.includes("VendoraContact")) {
       const customer = { id: "gid://shopify/Customer/1", defaultEmailAddress: contactEmail ? { emailAddress: contactEmail } : null };
-      return Response.json({ data: { companyContact: { id: variables.id, customer } } });
+      // Contact 404 = deleted; any other contact belongs to the location's company.
+      if (variables.id === "gid://shopify/CompanyContact/404") return Response.json({ data: { companyContact: null } });
+      const company = { id: variables.id === "gid://shopify/CompanyContact/99" ? "gid://shopify/Company/99" : FAKE_LOCATION.company.id };
+      return Response.json({ data: { companyContact: { id: variables.id, company, customer } } });
     }
     if (query.includes("VendoraVariantsBySku")) {
       calls.skuSearch++;

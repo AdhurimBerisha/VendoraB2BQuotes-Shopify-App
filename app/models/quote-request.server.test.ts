@@ -5,7 +5,7 @@ import { fakeShopify } from "../test/fake-shopify";
 import { testQuote, testShop } from "../test/factories";
 import type { CustomerActor } from "./actor";
 import { redactShop } from "./privacy.server";
-import { requestQuoteAgain, requestQuoteFromStorefront } from "./quote-request.server";
+import { createQuoteFromFlow, parseFlowLines, requestQuoteAgain, requestQuoteFromStorefront } from "./quote-request.server";
 
 let SHOP: string;
 const CUSTOMER = "gid://shopify/Customer/42";
@@ -105,4 +105,65 @@ test("M10.8: request again copies a closed quote into an unassigned DRAFT at tod
   await expect(requestQuoteAgain(admin, actor, ["gid://shopify/Company/1"], sent.id, "")).rejects.toThrow(ConflictError);
   const elsewhere = fakeShopify({ variants, buyerLocations: ["gid://shopify/CompanyLocation/2"] }).admin;
   await expect(requestQuoteAgain(elsewhere, actor, ["gid://shopify/Company/1"], source.id, "")).rejects.toThrow(ForbiddenError);
+});
+
+test("M10.10: Flow lines parse as SKU, quantity (default 1); bad lines name the line", () => {
+  expect(parseFlowLines("ABC-1, 5\n\n  gid://shopify/ProductVariant/12 ;2\r\nA,B\t3\nPLAIN")).toEqual([
+    { ref: "ABC-1", quantity: 5 },
+    { ref: "gid://shopify/ProductVariant/12", quantity: 2 },
+    { ref: "A,B", quantity: 3 },
+    { ref: "PLAIN", quantity: 1 },
+  ]);
+  expect(parseFlowLines("")).toEqual([]);
+  for (const bad of ["ABC, 0", "ABC, 2.5", "ABC, many", "ABC, 100001", ", 3"]) {
+    expect(() => parseFlowLines(bad)).toThrow(UserError);
+  }
+  expect(() => parseFlowLines(Array.from({ length: 101 }, () => "A").join("\n"))).toThrow(UserError);
+});
+
+test("M10.10: the Flow action makes an unassigned DRAFT at catalog prices; a retried run returns the same quote", async () => {
+  const admin = fakeShopify({ variants }).admin;
+  const properties = {
+    company_contact_id: 7,
+    "Company location ID": "1",
+    Lines: "sku-11, 3\ngid://shopify/ProductVariant/12",
+    Note: " From the website form ",
+  };
+  const runId = `run-${Date.now()}`;
+
+  const quote = await createQuoteFromFlow(admin, SHOP, runId, properties);
+  const saved = await db.quote.findUniqueOrThrow({
+    where: { id: quote.id },
+    include: { currentVersion: { include: { lines: { orderBy: { position: "asc" } } } } },
+  });
+  expect(saved).toMatchObject({ status: "DRAFT", assignedToUserId: null, companyContactId: "gid://shopify/CompanyContact/7" });
+  expect(saved.currentVersion?.lines.map((line) => [line.variantId, line.quantity])).toEqual([
+    ["gid://shopify/ProductVariant/11", 3],
+    ["gid://shopify/ProductVariant/12", 1],
+  ]);
+  expect(saved.currentVersion?.total.toString()).toBe("41.5");
+  expect(saved.currentVersion?.internalNote).toBe("From the website form");
+  const [created] = await db.auditEvent.findMany({ where: { quoteId: quote.id, action: "quote.created" } });
+  expect(created).toMatchObject({ actorType: "SYSTEM", data: expect.objectContaining({ source: "flow", flowRunId: runId }) });
+
+  const before = await db.quote.count({ where: { shop: SHOP } });
+  expect((await createQuoteFromFlow(admin, SHOP, runId, properties)).id).toBe(quote.id);
+  expect(await db.quote.count({ where: { shop: SHOP } })).toBe(before);
+});
+
+test("M10.10: unknown SKU, contact of another company or a bad location fail the step; nothing is created", async () => {
+  const admin = fakeShopify({ variants }).admin;
+  const good = { company_contact_id: "gid://shopify/CompanyContact/7", "Company location ID": "gid://shopify/CompanyLocation/1" };
+  const before = await db.quote.count({ where: { shop: SHOP } });
+  const cases: [Record<string, unknown>, string][] = [
+    [{ ...good, Lines: "SKU-11, 1\nNOPE, 2" }, "flow.errors.unknownSkus"],
+    [{ ...good, company_contact_id: 99 }, "flow.errors.contactNotInCompany"],
+    [{ ...good, company_contact_id: 404 }, "flow.errors.contactNotFound"],
+    [{ ...good, "Company location ID": "Main office" }, "flow.errors.badLocation"],
+    [{ ...good, Lines: "SKU-11, lots" }, "flow.errors.badLine"],
+  ];
+  for (const [properties, key] of cases) {
+    await expect(createQuoteFromFlow(admin, SHOP, `bad-${key}`, properties)).rejects.toMatchObject({ key });
+  }
+  expect(await db.quote.count({ where: { shop: SHOP } })).toBe(before);
 });
