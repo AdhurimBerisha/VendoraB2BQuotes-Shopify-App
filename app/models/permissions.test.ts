@@ -23,6 +23,7 @@ const EXPECTED: Record<Permission, Role[]> = {
   "attention.resolve": ["OWNER", "MANAGER"],
   "jobs.retry": ["OWNER", "MANAGER"],
   "export.all": ["OWNER", "MANAGER"],
+  "quote.approve.owner": ["OWNER"],
   "settings.manage": ["OWNER"],
   "team.manage": ["OWNER"],
 };

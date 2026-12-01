@@ -25,7 +25,7 @@ import {
   transition,
 } from "../models/quote.server";
 import { saveBranding, saveGeneralSettings } from "../models/shop.server";
-import { setRole } from "../models/staff.server";
+import { setDiscountLimit, setRole } from "../models/staff.server";
 import { giveUpInvoice, giveUpSync, requestSync, sendQuote } from "../models/sync.server";
 import { duplicateQuote, refreshPrices, reviseQuote, saveDraftLines } from "../models/version.server";
 import { requestQuoteAgain } from "../models/quote-request.server";
@@ -138,6 +138,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "staff.notificationPrefsFromForm": NA("pure"),
   "staff.saveNotificationPrefs": NA("own staff row"),
   "staff.saveView": NA("own staff row"),
+  "staff.setDiscountLimit": "staff.server.test.ts",
   "staff.setRole": "staff.server.test.ts",
   "staff.upsertStaffFromSession": NA("shop from the admin session"),
   "sync.SyncInFlight": NA("error class"),
@@ -310,6 +311,7 @@ test("a VIEWER can't call any function that changes data", async () => {
     ["startImport", () => startImport(viewer, QUOTE_A, new File(["sku,quantity\n"], "a.csv"))],
     ["commitImport", () => commitImport(viewer, "any", "append")],
     ["setRole", () => setRole(viewer, "any", "OWNER")],
+    ["setDiscountLimit", () => setDiscountLimit(viewer, "any", 10)],
     [
       "saveGeneralSettings",
       () =>

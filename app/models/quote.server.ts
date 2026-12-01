@@ -188,18 +188,30 @@ const notViewedQuoteIds = async (shop: string) => {
   return rows.map((row) => row.id);
 };
 
-// "Needs my action": approvals this person may decide (M10.5 rule) and their own quotes that are
-// ready to send or need attention.
+// "Needs my action": approvals this person may decide (mayDecide in approval.ts, as SQL) and their
+// own quotes that are ready to send or need attention.
 const needsActionOf = (actor: StaffActor, approvalRules: unknown): Prisma.QuoteWhereInput => {
   if (actor.userId === null) return NOTHING;
   const userId = actor.userId;
-  const notOwnRequest = parseRules(approvalRules).requireDifferentApprover
-    ? { OR: [{ requestedBy: null }, { requestedBy: { not: userId } }] }
+  const notInvolved: Prisma.ApprovalWhereInput = parseRules(approvalRules).requireDifferentApprover
+    ? {
+        AND: [
+          { OR: [{ requestedBy: null }, { requestedBy: { not: userId } }] },
+          { OR: [{ previousApprover: null }, { previousApprover: { not: userId } }] },
+        ],
+      }
     : {};
+  // M11.1: level 2 only for owners.
+  const levels = can(actor, "quote.approve.owner") ? {} : { level: 1 };
   return {
     OR: [
       ...(can(actor, "quote.approve")
-        ? [{ status: "PENDING_APPROVAL", currentVersion: { approvals: { some: { decision: null, ...notOwnRequest } } } }]
+        ? [
+            {
+              status: "PENDING_APPROVAL",
+              currentVersion: { approvals: { some: { decision: null, ...levels, ...notInvolved } } },
+            },
+          ]
         : []),
       { assignedToUserId: userId, OR: [{ status: "APPROVED" }, { NOT: { attention: { equals: Prisma.DbNull } } }] },
     ],
@@ -250,7 +262,12 @@ const listQuotes = async (
           total: true,
           versionNumber: true,
           // M10.5: who asked for the pending approval (the list's next action).
-          approvals: { where: { decision: null }, orderBy: { createdAt: "desc" }, take: 1, select: { requestedBy: true } },
+          approvals: {
+            where: { decision: null },
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            select: { requestedBy: true, level: true, previousApprover: true },
+          },
         },
       },
     },

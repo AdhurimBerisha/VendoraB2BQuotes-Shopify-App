@@ -15,9 +15,10 @@ const quote = (overrides: Partial<NextActionInput>): NextActionInput => ({
 const approver = {
   userId: 2n,
   canApprove: true,
+  canApproveOwner: false,
   requireDifferentApprover: true,
 };
-const rep = { userId: 1n, canApprove: false, requireDifferentApprover: true };
+const rep = { userId: 1n, canApprove: false, canApproveOwner: false, requireDifferentApprover: true };
 const next = (overrides: Partial<NextActionInput>, viewer = rep) =>
   nextAction(quote(overrides), viewer, TZ, NOW);
 
@@ -38,27 +39,27 @@ test("attention beats everything", () => {
 test("approval: whose turn it is", () => {
   expect(
     next(
-      { status: "PENDING_APPROVAL", pendingApproval: { requestedBy: 1n } },
+      { status: "PENDING_APPROVAL", pendingApproval: { level: 1, requestedBy: 1n, previousApprover: null } },
       approver,
     ),
   ).toEqual({ code: "yourApproval" });
   expect(
     next(
-      { status: "PENDING_APPROVAL", pendingApproval: { requestedBy: 1n } },
+      { status: "PENDING_APPROVAL", pendingApproval: { level: 1, requestedBy: 1n, previousApprover: null } },
       rep,
     ),
   ).toEqual({ code: "waitingApproval" });
   // An approver can't approve their own request when the shop requires a different approver…
   expect(
     next(
-      { status: "PENDING_APPROVAL", pendingApproval: { requestedBy: 2n } },
+      { status: "PENDING_APPROVAL", pendingApproval: { level: 1, requestedBy: 2n, previousApprover: null } },
       approver,
     ),
   ).toEqual({ code: "waitingApproval" });
   // …and can when it doesn't.
   expect(
     next(
-      { status: "PENDING_APPROVAL", pendingApproval: { requestedBy: 2n } },
+      { status: "PENDING_APPROVAL", pendingApproval: { level: 1, requestedBy: 2n, previousApprover: null } },
       { ...approver, requireDifferentApprover: false },
     ),
   ).toEqual({ code: "yourApproval" });

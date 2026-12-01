@@ -266,7 +266,9 @@
     },
     "approval": {
       "title": "Approval",
+      "ownerTitle": "Owner sign-off",
       "requestedBy": "Requested by {{name}}",
+      "firstApprover": "Approved by {{name}}; an owner must also approve it.",
       "comment": "Comment",
       "commentHelp": "Required when rejecting.",
       "approve": "Approve",
@@ -335,6 +337,7 @@
       "lines_saved": "saved the lines",
       "submitted": "submitted for approval",
       "approved": "approved",
+      "escalated": "approved and passed it to an owner for sign-off",
       "rejected": "rejected",
       "revised": "started a new version",
       "duplicated": "duplicated the quote",
@@ -381,7 +384,9 @@
     "errors": {
       "commentRequired": "Add a comment explaining the rejection.",
       "nothingPending": "There's nothing to approve.",
-      "selfApproval": "Someone else must approve your quote."
+      "selfApproval": "Someone else must approve your quote.",
+      "secondApprover": "You approved the first step; another owner must give the sign-off.",
+      "ownerLevel": "Only an owner can give the owner sign-off."
     },
     "reasons": {
       "ALWAYS": "All quotes need approval",
@@ -389,6 +394,8 @@
       "MARGIN_UNDER": "Margin below {{detail}}",
       "TOTAL_OVER": "Total {{detail}}",
       "NO_THRESHOLD_FOR_CURRENCY": "No approval limit set for {{detail}}",
+      "OWNER_DISCOUNT_OVER": "Owner sign-off: discount {{detail}}",
+      "OWNER_TOTAL_OVER": "Owner sign-off: total {{detail}}",
       "LINE_PRICE_OVERRIDE_BELOW_CATALOG": "A line is priced below the catalog {{detail}}"
     }
   },
@@ -557,7 +564,12 @@
       "csv": "CSV format and examples"
     }
   },
-  "team": { "errors": { "lastOwner": "There must be at least one owner." } },
+  "team": {
+    "errors": {
+      "lastOwner": "There must be at least one owner.",
+      "discountLimit": "The discount limit must be between 0 and 100 %."
+    }
+  },
   "flow": {
     "errors": {
       "badLocation": "Company location ID must be a company location's ID, like 123456789 or gid://shopify/CompanyLocation/123456789.",
@@ -658,12 +670,14 @@
     },
     "team": {
       "title": "Team",
-      "help": "Staff appear here after they open Vendora once. Owners manage settings and roles, managers approve quotes, sales reps create and send them, viewers can only look.",
+      "help": "Staff appear here after they open Vendora once. Owners manage settings and roles, managers approve quotes, sales reps create and send them, viewers can only look. A discount limit replaces the shop's \"maximum discount without approval\" for quotes that person submits; leave it empty to use the shop's.",
       "name": "Name",
       "email": "Email",
-      "role": "Role",
       "lastSeen": "Last seen",
-      "roleFor": "Role for {{name}}"
+      "roleFor": "Role for {{name}}",
+      "roleAndLimit": "Role and discount limit",
+      "discountLimitFor": "Discount limit for {{name}} (%)",
+      "discountLimitPlaceholder": "Shop's limit"
     },
     "approvals": {
       "title": "Approval rules",
@@ -678,6 +692,9 @@
       "maxTotal": "Maximum total",
       "alwaysRequire": "Always require approval",
       "differentApprover": "The approver must be a different person than the requester",
+      "ownerTitle": "Also needs an owner",
+      "ownerHelp": "Over these limits a quote needs two approvals: a manager's, then an owner's. With the rule above on, they must be two different people and neither can be the requester. Leave empty for no owner sign-off; a currency without a total here has none for totals.",
+      "ownerMaxDiscount": "Discount above which an owner must also approve (%)",
       "save": "Save approval rules"
     }
   },

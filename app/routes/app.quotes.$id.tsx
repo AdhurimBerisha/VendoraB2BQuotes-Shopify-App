@@ -164,6 +164,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         detail: reason.detail ?? "",
       })),
       requestedBy: staffName(pendingApproval.requestedBy),
+      level: pendingApproval.level, // M11.1: 2 = owner sign-off
+      firstApprover: staffName(pendingApproval.previousApprover),
     },
     shopify: draft && {
       status: draft.status,
@@ -204,7 +206,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       create: can(actor, "quote.create"),
       edit: can(actor, "quote.edit"),
       submit: can(actor, "quote.submit"),
-      approve: can(actor, "quote.approve"),
+      approve: can(actor, pendingApproval?.level === 2 ? "quote.approve.owner" : "quote.approve"),
       send: can(actor, "quote.send"),
       cancel: can(actor, "quote.cancel.any") || (isOwn && can(actor, "quote.cancel.own")),
       import: can(actor, "import.run"),
@@ -1082,9 +1084,10 @@ function ApprovalSection({
   const { t } = useTranslation();
   const [comment, setComment] = useState("");
   return (
-    <s-section heading={t("quote.approval.title")}>
+    <s-section heading={t(approval.level === 2 ? "quote.approval.ownerTitle" : "quote.approval.title")}>
       <s-stack direction="block" gap="base">
         {approval.requestedBy && <s-text>{t("quote.approval.requestedBy", { name: approval.requestedBy })}</s-text>}
+        {approval.firstApprover && <s-text>{t("quote.approval.firstApprover", { name: approval.firstApprover })}</s-text>}
         <s-unordered-list>
           {approval.reasons.map((reason) => (
             <s-list-item key={reason.code}>{t(`approval.reasons.${reason.code}`, { detail: reason.detail })}</s-list-item>

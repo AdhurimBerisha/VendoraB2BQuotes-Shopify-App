@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import db from "../db.server";
 import { ConflictError, ForbiddenError } from "../lib/errors";
 import { D } from "../lib/money";
@@ -151,6 +151,92 @@ test("rejecting needs a comment, then unlocks the same version", async () => {
   await saveDraftLines(rep(), id, quote.lockVersion, [{ variantId: VARIANT, quantity: 2 }], null);
   const approval = await db.approval.findFirstOrThrow({ where: { versionId: quote.currentVersionId! } });
   expect(approval).toMatchObject({ decision: "REJECTED", comment: "too much discount" });
+});
+
+// M11.1: owner sign-off above 25 % (the shop's manager limit is 15 %).
+describe("approval chains", () => {
+  const owner2 = () => staff(SHOP, shopify.admin, "OWNER", 4n);
+  const RULES = { ...DEFAULT_RULES, maxTotalByCurrency: { USD: 10000 }, ownerMaxDiscountPct: 25 };
+  beforeAll(() => saveApprovalRules(owner(), RULES));
+  afterAll(() => saveApprovalRules(owner(), { ...DEFAULT_RULES, maxTotalByCurrency: { USD: 10000 } }));
+
+  const pending = async (id: string) => {
+    const quote = await getQuote(SHOP, id);
+    return db.approval.findFirst({ where: { versionId: quote.currentVersionId!, decision: null } });
+  };
+
+  test("manager, then a different owner", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    expect(await pending(id)).toMatchObject({ level: 1 });
+
+    await decide(manager(), id, "APPROVED", "fine by me");
+    expect((await getQuote(SHOP, id)).status).toBe("PENDING_APPROVAL");
+    expect(await pending(id)).toMatchObject({
+      level: 2,
+      requestedBy: 1n,
+      previousApprover: 2n,
+      reasons: [{ code: "OWNER_DISCOUNT_OVER", detail: "30.0% > 25%" }],
+    });
+    await expect(decide(manager(), id, "APPROVED")).rejects.toMatchObject({ key: "approval.errors.ownerLevel" });
+
+    await decide(owner(), id, "APPROVED");
+    expect((await getQuote(SHOP, id)).status).toBe("APPROVED");
+    expect(await history(id)).toEqual([
+      "quote.created",
+      "quote.lines_saved",
+      "quote.submitted",
+      "quote.escalated",
+      "quote.approved",
+    ]);
+  });
+
+  test("the owner who approved level 1 can't also sign off", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    await decide(owner(), id, "APPROVED");
+    await expect(decide(owner(), id, "APPROVED")).rejects.toMatchObject({ key: "approval.errors.secondApprover" });
+    await decide(owner2(), id, "APPROVED");
+    expect((await getQuote(SHOP, id)).status).toBe("APPROVED");
+  });
+
+  test("two level-1 approvals at once open one owner approval", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    const results = await Promise.allSettled([decide(manager(), id, "APPROVED"), decide(owner(), id, "APPROVED")]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const quote = await getQuote(SHOP, id);
+    expect(await db.approval.count({ where: { versionId: quote.currentVersionId!, level: 2 } })).toBe(1);
+  });
+
+  test("an owner rejecting sends it back to draft", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    await decide(manager(), id, "APPROVED");
+    await decide(owner(), id, "REJECTED", "too much");
+    const quote = await getQuote(SHOP, id);
+    expect(quote.status).toBe("DRAFT");
+    expect(quote.currentVersion!.lockedAt).toBeNull();
+    expect(await pending(id)).toBeNull();
+  });
+
+  test("a rep's own limit skips the manager; only owner rules left → straight to level 2", async () => {
+    const member = await db.staffMember.create({
+      data: { shop: SHOP, shopifyUserId: 1n, displayName: "Rep", maxDiscountPct: 40 },
+    });
+    try {
+      const within = await draftQuote("20");
+      expect((await submitQuote(rep(), within)).needsApproval).toBe(false);
+
+      const over = await draftQuote("30");
+      expect((await submitQuote(rep(), over)).reasons.map((r) => r.code)).toEqual(["OWNER_DISCOUNT_OVER"]);
+      expect(await pending(over)).toMatchObject({ level: 2, previousApprover: null });
+      await decide(owner(), over, "APPROVED");
+      expect((await getQuote(SHOP, over)).status).toBe("APPROVED");
+    } finally {
+      await db.staffMember.delete({ where: { id: member.id } });
+    }
+  });
 });
 
 test("nothing to approve on a draft", async () => {

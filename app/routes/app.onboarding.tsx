@@ -59,7 +59,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return null;
     }
     if (intent === "saveApprovalRules") {
-      await saveApprovalRules(actor, rulesFromForm(form));
+      // The wizard shows only some rules; keep the margin and owner-level ones as they are.
+      const { minMarginPct, ownerMaxDiscountPct, ownerMaxTotalByCurrency } = parseRules((await getShop(actor.shop))?.approvalRules);
+      await saveApprovalRules(actor, { ...rulesFromForm(form), minMarginPct, ownerMaxDiscountPct, ownerMaxTotalByCurrency });
       await advance(actor, "SETTINGS", actor.session.scope);
       return null;
     }
