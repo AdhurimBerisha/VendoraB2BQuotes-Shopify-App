@@ -558,6 +558,18 @@
     }
   },
   "team": { "errors": { "lastOwner": "There must be at least one owner." } },
+  "flow": {
+    "errors": {
+      "badLocation": "Company location ID must be a company location's ID, like 123456789 or gid://shopify/CompanyLocation/123456789.",
+      "locationNotFound": "No company location has this ID.",
+      "contactNotFound": "The company contact wasn't found.",
+      "contactNotInCompany": "The company contact doesn't belong to the company of this location.",
+      "tooManyLines": "Lines can have at most {{max}} products.",
+      "badLine": "Line {{line}} (\"{{text}}\") should be \"SKU, quantity\" with a quantity from 1 to 100,000.",
+      "unknownSkus": "No product has SKU {{skus}}.",
+      "sharedSkus": "Several products have SKU {{skus}}; use the variant ID (gid://shopify/ProductVariant/…) instead."
+    }
+  },
   "pdf": {
     "title": "Quote {{number}}",
     "version": "Version {{version}}",
