@@ -10,6 +10,7 @@ type Permission =
   | "quote.edit"
   | "quote.submit"
   | "quote.approve"
+  | "quote.approve.owner" // M11.1: the owner sign-off level
   | "quote.send"
   | "quote.cancel.any"
   | "quote.cancel.own"
@@ -40,7 +41,7 @@ const MANAGER: Permission[] = [
 ];
 
 const MATRIX: Record<Role, Permission[]> = {
-  OWNER: [...MANAGER, "settings.manage", "team.manage"],
+  OWNER: [...MANAGER, "quote.approve.owner", "settings.manage", "team.manage"],
   MANAGER,
   // A rep may send only APPROVED quotes; the status machine enforces that.
   REP: ["quote.view", "quote.create", "quote.edit", "quote.submit", "quote.send", "quote.cancel.own", "import.run"],

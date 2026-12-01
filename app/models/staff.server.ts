@@ -59,6 +59,24 @@ const setRole = async (actor: StaffActor, staffId: string, role: Role) => {
   });
 };
 
+// M11.1, Settings → Team: a member's own discount limit (%), replacing the shop's for quotes they
+// submit. null = the shop's rule.
+const setDiscountLimit = async (actor: StaffActor, staffId: string, maxDiscountPct: number | null) => {
+  requirePermission(actor, "team.manage");
+  if (maxDiscountPct !== null && !(maxDiscountPct >= 0 && maxDiscountPct <= 100)) {
+    throw new UserError("team.errors.discountLimit");
+  }
+  await db.$transaction(async (tx) => {
+    const target = await tx.staffMember.findFirst({ where: { id: staffId, shop: actor.shop } });
+    if (!target) throw new NotFoundError();
+    const from = target.maxDiscountPct === null ? null : target.maxDiscountPct.toNumber();
+    if (from === maxDiscountPct) return;
+    await tx.staffMember.update({ where: { id: target.id }, data: { maxDiscountPct } });
+    await audit(tx, actor, null, "team.discount_limit_changed", { staffId, from, to: maxDiscountPct });
+    logger.info({ shop: actor.shop, staffId, from, to: maxDiscountPct }, "discount limit changed");
+  });
+};
+
 // Settings → Notifications: each staff member sets only their own. Missing = on.
 type NotificationPrefs = Record<EmailType, boolean>;
 
@@ -134,6 +152,7 @@ export {
   notificationPrefsFromForm,
   saveNotificationPrefs,
   saveView,
+  setDiscountLimit,
   setRole,
   upsertStaffFromSession,
 };

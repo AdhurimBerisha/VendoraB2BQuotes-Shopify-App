@@ -64,6 +64,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const viewer = {
     userId: actor.userId,
     canApprove: can(actor, "quote.approve"),
+    canApproveOwner: can(actor, "quote.approve.owner"),
     requireDifferentApprover: parseRules(shop?.approvalRules).requireDifferentApprover,
   };
   const now = new Date();

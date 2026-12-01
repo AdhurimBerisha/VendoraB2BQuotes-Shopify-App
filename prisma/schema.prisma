@@ -128,6 +128,8 @@ model Approval {
   requestedBy BigInt? // Shopify user id
   decidedBy   BigInt?
   decision    String? // APPROVED | REJECTED, null while pending
+  level       Int          @default(1) // M11.1: 1 = manager, 2 = owner sign-off; one undecided row at a time
+  previousApprover BigInt? // M11.1: who approved level 1 (may not decide level 2 when the rule says so)
   comment     String?
   createdAt   DateTime     @default(now())
   decidedAt   DateTime?
@@ -187,6 +189,7 @@ model StaffMember {
   locale            String   @default("en")
   notificationPrefs Json     @default("{}") // { [EmailType]: false } turns one email off; missing = on (M3.3)
   savedViews        Json     @default("[]") // M10.6: [{ name, query }], quote list views this member saved
+  maxDiscountPct    Decimal? @db.Decimal(7, 4) // M11.1: replaces the shop's discount limit for quotes this member submits
   lastSeenAt        DateTime @default(now())
   createdAt         DateTime @default(now())
 

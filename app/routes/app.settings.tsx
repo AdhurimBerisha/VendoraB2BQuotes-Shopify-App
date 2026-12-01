@@ -19,6 +19,7 @@ import {
   listStaff,
   notificationPrefsFromForm,
   saveNotificationPrefs,
+  setDiscountLimit,
   setRole,
 } from "../models/staff.server";
 
@@ -66,15 +67,18 @@ const manageData = (
       name: member.displayName,
       email: member.email,
       role: member.role,
+      maxDiscountPct: member.maxDiscountPct === null ? "" : member.maxDiscountPct.toString(),
       lastSeen: member.lastSeenAt.toISOString().slice(0, 10),
     })),
   };
 };
 
-const setRoleSchema = z.object({
-  intent: z.literal("setRole"),
+const saveMemberSchema = z.object({
+  intent: z.literal("saveMember"),
   staffId: z.string().min(1),
   role: z.enum(["OWNER", "MANAGER", "REP", "VIEWER"]),
+  // M11.1: empty = the shop's discount limit
+  maxDiscountPct: z.preprocess((value) => (value === "" ? null : value), z.coerce.number().nullable()),
 });
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -98,8 +102,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       await saveApprovalRules(actor, rulesFromForm(form));
       return null;
     }
-    const { staffId, role } = parseForm(form, setRoleSchema);
+    const { staffId, role, maxDiscountPct } = parseForm(form, saveMemberSchema);
     await setRole(actor, staffId, role);
+    await setDiscountLimit(actor, staffId, maxDiscountPct);
     return null;
   });
 };
@@ -168,7 +173,7 @@ function ManageSections({ manage }: { manage: ManageData }) {
           <s-table-header-row>
             <s-table-header listSlot="primary">{t("settings.team.name")}</s-table-header>
             <s-table-header>{t("settings.team.email")}</s-table-header>
-            <s-table-header>{t("settings.team.role")}</s-table-header>
+            <s-table-header>{t("settings.team.roleAndLimit")}</s-table-header>
             <s-table-header>{t("settings.team.lastSeen")}</s-table-header>
           </s-table-header-row>
           <s-table-body>
@@ -346,6 +351,7 @@ function ApprovalRulesSection({ rules, shopCurrency }: { rules: ApprovalRules; s
   const { t } = useTranslation();
   // Existing limits plus one empty row to add a currency. Clear both fields to remove one.
   const rows = [...Object.entries(rules.maxTotalByCurrency), ["", ""] as const];
+  const ownerRows = [...Object.entries(rules.ownerMaxTotalByCurrency), ["", ""] as const];
 
   return (
     <s-section heading={t("settings.approvals.title")}>
@@ -372,24 +378,7 @@ function ApprovalRulesSection({ rules, shopCurrency }: { rules: ApprovalRules; s
             step={0.1}
           ></s-number-field>
           <s-heading>{t("settings.approvals.maxTotalTitle")}</s-heading>
-          {rows.map(([currency, amount], index) => (
-            <s-grid key={`${currency}-${index}`} gridTemplateColumns="1fr 2fr" gap="base">
-              <s-text-field
-                label={t("settings.approvals.currency")}
-                details={index === rows.length - 1 ? t("settings.approvals.currencyHelp") : undefined}
-                name="currency"
-                value={currency}
-                maxLength={3}
-              ></s-text-field>
-              <s-number-field
-                label={t("settings.approvals.maxTotal")}
-                name="maxTotal"
-                value={String(amount)}
-                min={0}
-                step={0.01}
-              ></s-number-field>
-            </s-grid>
-          ))}
+          <CurrencyLimitRows rows={rows} currencyName="currency" amountName="maxTotal" />
           <s-switch
             label={t("settings.approvals.alwaysRequire")}
             name="alwaysRequire"
@@ -402,6 +391,17 @@ function ApprovalRulesSection({ rules, shopCurrency }: { rules: ApprovalRules; s
             value="on"
             checked={rules.requireDifferentApprover}
           ></s-switch>
+          <s-heading>{t("settings.approvals.ownerTitle")}</s-heading>
+          <s-paragraph>{t("settings.approvals.ownerHelp")}</s-paragraph>
+          <s-number-field
+            label={t("settings.approvals.ownerMaxDiscount")}
+            name="ownerMaxDiscountPct"
+            value={rules.ownerMaxDiscountPct === null ? "" : String(rules.ownerMaxDiscountPct)}
+            min={0}
+            max={100}
+            step={0.1}
+          ></s-number-field>
+          <CurrencyLimitRows rows={ownerRows} currencyName="ownerCurrency" amountName="ownerMaxTotal" />
           <s-button type="submit" variant="primary" {...(fetcher.state !== "idle" ? { loading: true } : {})}>
             {t("settings.approvals.save")}
           </s-button>
@@ -412,10 +412,40 @@ function ApprovalRulesSection({ rules, shopCurrency }: { rules: ApprovalRules; s
   );
 }
 
+function CurrencyLimitRows({
+  rows,
+  currencyName,
+  amountName,
+}: {
+  rows: (readonly [string, number | string])[];
+  currencyName: string;
+  amountName: string;
+}) {
+  const { t } = useTranslation();
+  return rows.map(([currency, amount], index) => (
+    <s-grid key={`${currency}-${index}`} gridTemplateColumns="1fr 2fr" gap="base">
+      <s-text-field
+        label={t("settings.approvals.currency")}
+        details={index === rows.length - 1 ? t("settings.approvals.currencyHelp") : undefined}
+        name={currencyName}
+        value={currency}
+        maxLength={3}
+      ></s-text-field>
+      <s-number-field
+        label={t("settings.approvals.maxTotal")}
+        name={amountName}
+        value={String(amount)}
+        min={0}
+        step={0.01}
+      ></s-number-field>
+    </s-grid>
+  ));
+}
+
 function StaffRow({
   member,
 }: {
-  member: { id: string; name: string; email: string | null; role: string; lastSeen: string };
+  member: { id: string; name: string; email: string | null; role: string; maxDiscountPct: string; lastSeen: string };
 }) {
   const fetcher = useFetcher<typeof action>();
   const { t } = useTranslation();
@@ -426,9 +456,9 @@ function StaffRow({
       <s-table-cell>{member.email ?? "—"}</s-table-cell>
       <s-table-cell>
         <fetcher.Form method="post">
-          <input type="hidden" name="intent" value="setRole" />
+          <input type="hidden" name="intent" value="saveMember" />
           <input type="hidden" name="staffId" value={member.id} />
-          <s-grid gridTemplateColumns="1fr auto" gap="small-200" alignItems="end">
+          <s-grid gridTemplateColumns="1fr 1fr auto" gap="small-200" alignItems="end">
             <s-select
               label={t("settings.team.roleFor", { name: member.name })}
               labelAccessibilityVisibility="exclusive"
@@ -441,6 +471,17 @@ function StaffRow({
                 </s-option>
               ))}
             </s-select>
+            <s-number-field
+              label={t("settings.team.discountLimitFor", { name: member.name })}
+              labelAccessibilityVisibility="exclusive"
+              placeholder={t("settings.team.discountLimitPlaceholder")}
+              name="maxDiscountPct"
+              value={member.maxDiscountPct}
+              min={0}
+              max={100}
+              step={0.1}
+              suffix="%"
+            ></s-number-field>
             <s-button type="submit" {...(fetcher.state !== "idle" ? { loading: true } : {})}>
               {t("common.save")}
             </s-button>

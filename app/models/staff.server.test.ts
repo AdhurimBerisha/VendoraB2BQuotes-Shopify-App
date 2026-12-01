@@ -6,7 +6,7 @@ import { ForbiddenError, NotFoundError } from "../lib/errors";
 import { staff } from "../test/factories";
 import type { Role } from "./actor";
 import { redactShop } from "./privacy.server";
-import { deleteView, getSavedViews, saveView, setRole, upsertStaffFromSession } from "./staff.server";
+import { deleteView, getSavedViews, saveView, setDiscountLimit, setRole, upsertStaffFromSession } from "./staff.server";
 
 const SHOP = `vitest-${randomUUID()}.myshopify.com`;
 
@@ -152,6 +152,23 @@ describe("setRole", () => {
     const owner = await member("OWNER");
     const stranger = await member("REP", `vitest-${randomUUID()}.myshopify.com`);
     await expect(setRole(actorFor(owner), stranger.id, "OWNER")).rejects.toBeInstanceOf(NotFoundError);
+    await redactShop(stranger.shop);
+  });
+
+  // M11.1
+  test("an owner sets and clears a member's discount limit; other shops' staff and bad values are refused", async () => {
+    const owner = await member("OWNER");
+    const rep = await member("REP");
+    await setDiscountLimit(actorFor(owner), rep.id, 22.5);
+    expect((await db.staffMember.findUniqueOrThrow({ where: { id: rep.id } })).maxDiscountPct?.toNumber()).toBe(22.5);
+    await setDiscountLimit(actorFor(owner), rep.id, null);
+    expect((await db.staffMember.findUniqueOrThrow({ where: { id: rep.id } })).maxDiscountPct).toBeNull();
+    expect(await db.auditEvent.count({ where: { shop: ROLE_SHOP, action: "team.discount_limit_changed" } })).toBe(2);
+
+    await expect(setDiscountLimit(actorFor(owner), rep.id, 101)).rejects.toMatchObject({ key: "team.errors.discountLimit" });
+    await expect(setDiscountLimit(actorFor(rep), rep.id, 50)).rejects.toBeInstanceOf(ForbiddenError);
+    const stranger = await member("REP", `vitest-${randomUUID()}.myshopify.com`);
+    await expect(setDiscountLimit(actorFor(owner), stranger.id, 10)).rejects.toBeInstanceOf(NotFoundError);
     await redactShop(stranger.shop);
   });
 
