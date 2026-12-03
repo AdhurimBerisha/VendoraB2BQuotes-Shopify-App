@@ -163,7 +163,9 @@ export default function Help() {
           <Section id="csv">
             <h2>Importing a CSV file</h2>
             <p>
-              On a quote, <Ui>Import CSV</Ui> adds many lines at once. <Ui>Download template</Ui> gives you a ready file.
+              On a quote, <Ui>Import lines</Ui> adds many lines at once. <Ui>Download template</Ui> gives you a ready file.
+              You can also copy the cells from a spreadsheet and paste them in <Ui>Or paste rows from a spreadsheet</Ui>:
+              SKU, then quantity, then price and discount. A header row is optional.
             </p>
             <div className={styles.tableWrap}>
               <table>

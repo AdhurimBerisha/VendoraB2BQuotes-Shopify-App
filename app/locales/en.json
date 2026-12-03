@@ -178,7 +178,7 @@
       "submit": "Submit",
       "revise": "Revise (new version)",
       "duplicate": "Duplicate",
-      "import": "Import CSV",
+      "import": "Import lines",
       "cancel": "Cancel quote",
       "pdf": "Download PDF"
     },
@@ -379,7 +379,7 @@
     "attention": { "raised": "flagged a problem", "resolved": "resolved a problem" },
     "job": { "retried": "retried failed background work" },
     "invoice": { "failed": "the invoice couldn't be sent" },
-    "import": { "committed": "imported lines from a CSV file" }
+    "import": { "committed": "imported lines" }
   },
   "problems": {
     "QTY_BELOW_MIN": "Below the minimum quantity",
@@ -488,6 +488,12 @@
       "check": "Check file",
       "template": "Download template"
     },
+    "paste": {
+      "title": "Or paste rows from a spreadsheet",
+      "help": "Copy the cells from Excel or Google Sheets and paste them here: SKU, then quantity, then price and discount if you have them. A header row is optional. The rows are checked like a file.",
+      "label": "Rows",
+      "check": "Check rows"
+    },
     "checking": {
       "label": "Checking the file",
       "rows_one": "Checking {{count}} row…",
@@ -540,7 +546,8 @@
       "button_other": "Add {{count}} lines"
     },
     "errors": {
-      "missingColumns": "The file needs at least SKU and quantity columns.",
+      "missingColumns": "SKU and quantity columns are needed: a header row naming them, or rows that start with the SKU, then the quantity.",
+      "noRows": "Paste at least one row.",
       "tooManyRows": "Up to {{max}} rows per file.",
       "tooLarge": "Files can be up to {{maxMb}} MB.",
       "noFile": "Choose a CSV file.",
