@@ -14,7 +14,17 @@
   "requestChanges": "Request changes",
   "decline": "Decline",
   "declineTitle": "Decline this quote",
-  "reason": "Reason (required)",
+  "declineReason": "Why are you declining?",
+  "chooseReason": "Choose a reason",
+  "declineMessage": "Anything else to tell us? (optional)",
+  "declineMessageRequired": "Tell us more (required)",
+  "declineReasons": {
+    "PRICE": "Price too high",
+    "LEAD_TIME": "Delivery time too long",
+    "WENT_ELSEWHERE": "Bought elsewhere",
+    "NO_LONGER_NEEDED": "No longer needed",
+    "OTHER": "Other"
+  },
   "changesTitle": "Request changes",
   "whatToChange": "What should we change?",
   "send": "Send",

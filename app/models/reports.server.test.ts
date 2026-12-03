@@ -18,6 +18,7 @@ const quote = async (opts: {
   rep?: bigint;
   company?: string;
   currency?: string;
+  declineReason?: string;
 }) => {
   const created = await testQuote(SHOP, {
     overrides: {
@@ -25,6 +26,7 @@ const quote = async (opts: {
       assignedToUserId: opts.rep ?? null,
       companyId: opts.company ?? "gid://shopify/Company/1",
       currencyCode: opts.currency ?? "USD",
+      declineReason: opts.declineReason ?? null,
     },
   });
   await db.quoteVersion.update({
@@ -107,4 +109,20 @@ test("months are shop-local: a send on Mar 1 02:00 UTC is February in New York",
   const utc = await quoteReport(shop, { ...range, timezone: "UTC" });
   expect(utc.byMonth.map((row) => row.key)).toEqual(["2026-03"]);
   await redactShop(shop);
+});
+
+test("M12.1: declined quotes by reason; no reason = NONE; a revised quote isn't counted", async () => {
+  // EUR so the other tests' numbers stay as they are.
+  await quote({ status: "DECLINED", total: 300, list: 300, sentOn: "2026-03-03", currency: "EUR", declineReason: "PRICE" });
+  await quote({ status: "DECLINED", total: 200, list: 200, sentOn: "2026-03-04", currency: "EUR" });
+  await quote({ status: "DRAFT", total: 900, list: 900, sentOn: "2026-03-05", currency: "EUR", declineReason: "LEAD_TIME" });
+  const report = await quoteReport(SHOP, { from: day("2026-03-01"), to: day("2026-04-30"), currency: "EUR", timezone: "UTC" });
+
+  // Same count, so sort by code: the SQL order of ties isn't fixed.
+  const rows = report.byReason.map((row) => [row.key, row.sent, row.quoted.toString()]).sort();
+  expect(rows).toEqual([
+    ["NONE", 1, "200"],
+    ["PRICE", 1, "300"],
+  ]);
+  expect(report.total.sent).toBe(3);
 });

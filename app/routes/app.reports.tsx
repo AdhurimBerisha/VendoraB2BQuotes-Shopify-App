@@ -75,13 +75,14 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     byRep: report.byRep.map((row) => view(row, row.key === null ? "" : (staffNames.get(row.key) ?? row.key))),
     byCompany: companies.map((row) => view(row, names.get(row.key ?? "") ?? "")),
     moreCompanies: Math.max(0, report.byCompany.length - TOP_COMPANIES),
+    byReason: report.byReason.map((row) => ({ reason: row.key ?? "NONE", count: row.sent, quoted: formatMoney(row.quoted, currency, actor.locale) })),
   };
 };
 
 type RowView = ReturnType<typeof useLoaderData<typeof loader>>["total"];
 
 export default function Reports() {
-  const { filters, total, byMonth, byRep, byCompany, moreCompanies } = useLoaderData<typeof loader>();
+  const { filters, total, byMonth, byRep, byCompany, moreCompanies, byReason } = useLoaderData<typeof loader>();
   const { t } = useTranslation();
 
   const metric = (label: string, value: string | number) => (
@@ -139,6 +140,26 @@ export default function Reports() {
           <ReportTable heading={t("reports.byCompany")} first={t("reports.columns.company")} rows={byCompany} />
           {moreCompanies > 0 && (
             <s-paragraph color="subdued">{t("reports.moreCompanies", { count: moreCompanies })}</s-paragraph>
+          )}
+          {byReason.length > 0 && (
+            <s-section heading={t("reports.byReason")} padding="none">
+              <s-table>
+                <s-table-header-row>
+                  <s-table-header listSlot="primary">{t("reports.columns.reason")}</s-table-header>
+                  <s-table-header format="numeric">{t("reports.columns.declined")}</s-table-header>
+                  <s-table-header format="currency">{t("reports.columns.quoted")}</s-table-header>
+                </s-table-header-row>
+                <s-table-body>
+                  {byReason.map((row) => (
+                    <s-table-row key={row.reason}>
+                      <s-table-cell>{t(`quote.declineReasons.${row.reason}`)}</s-table-cell>
+                      <s-table-cell>{row.count}</s-table-cell>
+                      <s-table-cell>{row.quoted}</s-table-cell>
+                    </s-table-row>
+                  ))}
+                </s-table-body>
+              </s-table>
+            </s-section>
           )}
         </>
       )}

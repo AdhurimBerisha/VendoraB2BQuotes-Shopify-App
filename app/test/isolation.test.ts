@@ -239,7 +239,7 @@ describe("shop B can't touch shop A's quote", () => {
     ["resolveAttention", () => resolveAttention(actorB(), QUOTE_A, "PRICE_MISMATCH", "dismiss"), NotFoundError],
     ["startImport", () => startImport(actorB(), QUOTE_A, csv()), NotFoundError],
     ["loadQuotePdfData", () => loadQuotePdfData(shopify.admin, SHOP_B, QUOTE_A), NotFoundError],
-    ["customerAction", () => customerAction(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "decline", "no"), NotFoundError],
+    ["customerAction", () => customerAction(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "decline", "no", "PRICE"), NotFoundError],
     ["customerSetPoNumber", () => customerSetPoNumber(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "PO-B"), NotFoundError],
     ["requestQuoteAgain", () => requestQuoteAgain(shopify.admin, customerB(), ["gid://shopify/Company/1"], QUOTE_A, ""), NotFoundError],
   ];

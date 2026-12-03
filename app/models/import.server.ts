@@ -69,25 +69,35 @@ type ImportLine = { variantId: string; quantity: number; overridePrice: string |
 type ParsedRow = { row: number; sku: string; quantity: string; price: string; discount: string };
 type CheckedRow = ParsedRow & { qty: number; priceValue: string | null; discountValue: string | null };
 
-// Row numbers match the spreadsheet (header = row 1). Separator, BOM and line endings are handled here.
+const toParsedRow = (row: number, cells: Partial<Record<Column, string>>): ParsedRow => ({
+  row,
+  sku: (cells.sku ?? "").trim(),
+  quantity: (cells.quantity ?? "").trim(),
+  price: (cells.price ?? "").trim(),
+  discount: (cells.discount ?? "").trim().replace(/%$/, "").trim(),
+});
+
+// Row numbers match the spreadsheet (header = row 1). Separator (comma, semicolon or the tab of cells
+// pasted from a spreadsheet), BOM and line endings are handled here.
 const parseCsv = (text: string): ParsedRow[] => {
-  const result = Papa.parse<Partial<Record<Column, string>>>(text.replace(/^\uFEFF/, ""), {
+  const clean = text.replace(/^\uFEFF/, "");
+  const result = Papa.parse<Partial<Record<Column, string>>>(clean, {
     header: true,
     skipEmptyLines: "greedy",
     transformHeader: (header) => ALIASES[header.trim().toLowerCase()] ?? `ignored:${header}`,
   });
   const fields = result.meta.fields ?? [];
-  if (!fields.includes("sku") || !fields.includes("quantity")) {
-    throw new UserError("import.errors.missingColumns");
+  if (fields.includes("sku") && fields.includes("quantity")) {
+    if (result.data.length > MAX_ROWS) throw new UserError("import.errors.tooManyRows", { max: MAX_ROWS });
+    return result.data.map((record, index) => toParsedRow(index + 2, record));
   }
-  if (result.data.length > MAX_ROWS) throw new UserError("import.errors.tooManyRows", { max: MAX_ROWS });
-  return result.data.map((record, index) => ({
-    row: index + 2,
-    sku: (record.sku ?? "").trim(),
-    quantity: (record.quantity ?? "").trim(),
-    price: (record.price ?? "").trim(),
-    discount: (record.discount ?? "").trim().replace(/%$/, "").trim(),
-  }));
+
+  // M12.2: rows copied from a spreadsheet usually come without the header. If the first row's second
+  // cell is a whole number, read the columns by position: SKU, quantity, price, discount (row 1 = data).
+  const raw = Papa.parse<string[]>(clean, { skipEmptyLines: "greedy" });
+  if (!/^\d+$/.test(raw.data[0]?.[1]?.trim() ?? "")) throw new UserError("import.errors.missingColumns");
+  if (raw.data.length > MAX_ROWS) throw new UserError("import.errors.tooManyRows", { max: MAX_ROWS });
+  return raw.data.map(([sku, quantity, price, discount], index) => toParsedRow(index + 1, { sku, quantity, price, discount }));
 };
 
 // "12,5" → "12.5"; null when empty.

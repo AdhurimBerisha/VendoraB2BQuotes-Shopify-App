@@ -6,6 +6,7 @@ import { enqueue, getBoss } from "../jobs/queue.server";
 import { companyIdsForCustomer } from "../shopify/companies.server";
 import { authenticate, unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
+import type { DeclineReason } from "./quote";
 import { raise } from "./attention.server";
 import { audit } from "./audit.server";
 import { notify } from "./notify.server";
@@ -113,9 +114,12 @@ const customerAction = async (
   quoteId: string,
   action: CustomerAction,
   message: string,
+  reason: DeclineReason | null = null, // M12.1: required to decline; the message is then optional except for OTHER
 ) => {
   const text = message.trim();
-  if (!text || text.length > 1000) throw new UserError("errors.invalidInput");
+  const needsMessage = action === "changes" || reason === "OTHER";
+  if ((needsMessage && !text) || text.length > 1000) throw new UserError("errors.invalidInput");
+  if (action === "decline" && !reason) throw new UserError("errors.invalidInput");
   const { shop } = actor;
   const quote = await db.quote.findFirst({ where: { id: quoteId, shop, companyId: { in: companyIds } } });
   if (!quote) throw new NotFoundError();
@@ -124,8 +128,8 @@ const customerAction = async (
   await getBoss(); // start pg-boss outside the transaction (see enqueue)
   await db.$transaction(async (tx) => {
     if (action === "decline") {
-      await transition(tx, shop, quote.id, "decline", "DECLINED");
-      await audit(tx, actor, quote.id, "quote.declined", { message: text });
+      await transition(tx, shop, quote.id, "decline", "DECLINED", { declineReason: reason });
+      await audit(tx, actor, quote.id, "quote.declined", { reason, message: text });
       if (quote.draftOrderId) {
         // QUEUED so runSync can claim it.
         await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "QUEUED", syncError: null } });
@@ -140,10 +144,10 @@ const customerAction = async (
       shop,
       action === "decline" ? "quoteDeclined" : "changesRequested",
       { kind: "user", userId: quote.assignedToUserId },
-      { quoteId: quote.id, comment: text },
+      { quoteId: quote.id, ...(text ? { comment: text } : {}), ...(reason ? { declineReason: reason } : {}) },
     );
   });
-  logger.info({ shop, quoteId: quote.id, action }, "customer quote action");
+  logger.info({ shop, quoteId: quote.id, action, reason }, "customer quote action");
 };
 
 // M9.3: the buyer adds their PO number to a sent quote before paying.
