@@ -9,7 +9,7 @@ import { discountPctOf } from "./pricing";
 // A quote ordered without ever being sent (merchant completed the draft order) isn't counted.
 
 type ReportRow = {
-  key: string | null; // rep user id, company id or "YYYY-MM"; null = unassigned rep
+  key: string | null; // rep user id, company id, "YYYY-MM" or decline reason ("NONE" = not given); null = unassigned rep
   sent: number;
   won: number;
   winRatePct: number | null; // won ÷ sent × 100, whole number
@@ -18,13 +18,15 @@ type ReportRow = {
   discountPct: Money; // Σ discount ÷ Σ list price × 100
   medianDaysToOrder: number | null; // first send → order, of the won ones
 };
-type QuoteReport = { total: ReportRow; byRep: ReportRow[]; byCompany: ReportRow[]; byMonth: ReportRow[] };
+// byReason (M12.1): the quotes DECLINED now, by the buyer's reason.
+type QuoteReport = { total: ReportRow; byRep: ReportRow[]; byCompany: ReportRow[]; byMonth: ReportRow[]; byReason: ReportRow[] };
 
 type RawRow = {
-  grouping: number; // GROUPING(rep, company, month): bit set = that column rolled up
+  grouping: number; // GROUPING(rep, company, month, reason): bit set = that column rolled up
   rep: bigint | null;
   company: string | null;
   month: string | null;
+  reason: string | null;
   sent: bigint;
   won: bigint;
   quoted: Prisma.Decimal | null;
@@ -34,8 +36,8 @@ type RawRow = {
   median_days: number | null;
 };
 
-// GROUPING(rep, company, month) per grouping set.
-const SETS = { total: 0b111, rep: 0b011, company: 0b101, month: 0b110 };
+// GROUPING(rep, company, month, reason) per grouping set.
+const SETS = { total: 0b1111, rep: 0b0111, company: 0b1011, month: 0b1101, reason: 0b1110 };
 
 const toRow = (raw: RawRow, key: string | null): ReportRow => {
   const sent = Number(raw.sent);
@@ -57,6 +59,7 @@ const EMPTY: RawRow = {
   rep: null,
   company: null,
   month: null,
+  reason: null,
   sent: 0n,
   won: 0n,
   quoted: null,
@@ -66,7 +69,7 @@ const EMPTY: RawRow = {
   median_days: null,
 };
 
-// One query, four grouping sets (all, by rep, by company, by month). `to` is exclusive.
+// One query, five grouping sets (all, by rep, by company, by month, by decline reason). `to` is exclusive.
 // Measured 2026-11-29: 50 000 quotes / 465 000 audit events in one shop, a year with 25 000 sends:
 // ~0.55 s. ponytail: AuditEvent has no (shop, action, createdAt) index; adding one took it to ~0.39 s,
 // add it (migration) if shops that big show up.
@@ -89,6 +92,7 @@ const quoteReport = async (
       SELECT q."assignedToUserId" AS rep, q."companyId" AS company,
         -- createdAt is UTC in a timestamp without time zone: mark it UTC first, then convert to shop time.
         to_char((s.sent_at AT TIME ZONE 'UTC') AT TIME ZONE ${range.timezone}, 'YYYY-MM') AS month,
+        CASE WHEN q.status = 'DECLINED' THEN COALESCE(q."declineReason", 'NONE') END AS reason,
         q.status = 'ORDERED' AS won, v.total, v."listTotal", v."discountTotal",
         EXTRACT(EPOCH FROM o.ordered_at - s.sent_at) / 86400 AS days_to_order
       FROM sent s
@@ -97,7 +101,7 @@ const quoteReport = async (
       LEFT JOIN ordered o ON o."quoteId" = q.id
       WHERE q."currencyCode" = ${range.currency}
     )
-    SELECT GROUPING(rep, company, month)::int AS grouping, rep, company, month,
+    SELECT GROUPING(rep, company, month, reason)::int AS grouping, rep, company, month, reason,
       count(*) AS sent,
       count(*) FILTER (WHERE won) AS won,
       sum(total) AS quoted,
@@ -106,7 +110,7 @@ const quoteReport = async (
       sum("discountTotal") AS discount_total,
       (percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_order) FILTER (WHERE won))::float8 AS median_days
     FROM base
-    GROUP BY GROUPING SETS ((), (rep), (company), (month))`;
+    GROUP BY GROUPING SETS ((), (rep), (company), (month), (reason))`;
 
   const of = (set: number) => rows.filter((row) => row.grouping === set);
   const bySent = (a: ReportRow, b: ReportRow) => b.sent - a.sent;
@@ -115,6 +119,8 @@ const quoteReport = async (
     byRep: of(SETS.rep).map((row) => toRow(row, row.rep?.toString() ?? null)).sort(bySent),
     byCompany: of(SETS.company).map((row) => toRow(row, row.company)).sort(bySent),
     byMonth: of(SETS.month).map((row) => toRow(row, row.month)).sort((a, b) => (a.key ?? "").localeCompare(b.key ?? "")),
+    // The (reason) set also has a row for every quote not declined (reason null): left out.
+    byReason: of(SETS.reason).flatMap((row) => (row.reason === null ? [] : [toRow(row, row.reason)])).sort(bySent),
   };
   logger.info({ shop, currency: range.currency, sent: report.total.sent, ms: Date.now() - started }, "quote report");
   return report;

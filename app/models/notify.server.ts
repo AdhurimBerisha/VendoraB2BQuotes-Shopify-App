@@ -26,7 +26,7 @@ const notify = async (
   shop: string,
   type: EmailType,
   audience: Audience,
-  params: { quoteId: string } & Pick<EmailParams, "actor" | "comment" | "reasons" | "date">,
+  params: { quoteId: string } & Pick<EmailParams, "actor" | "comment" | "reasons" | "date" | "declineReason">,
 ) => {
   if (audience.kind === "user" && audience.userId === null) return;
   const { quoteId, ...rest } = params;

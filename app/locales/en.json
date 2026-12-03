@@ -42,6 +42,7 @@
     "byMonth": "By month sent",
     "byRep": "By sales rep",
     "byCompany": "By company",
+    "byReason": "Lost quotes by reason",
     "unassigned": "Unassigned",
     "moreCompanies_one": "{{count}} more company not shown (the 50 with the most quotes sent are listed).",
     "moreCompanies_other": "{{count}} more companies not shown (the 50 with the most quotes sent are listed).",
@@ -55,7 +56,9 @@
       "quoted": "Quoted",
       "wonTotal": "Won value",
       "discount": "Avg. discount",
-      "medianDays": "Median days to order"
+      "medianDays": "Median days to order",
+      "reason": "Reason",
+      "declined": "Declined"
     }
   },
   "quotes": {
@@ -307,6 +310,14 @@
       "title": "History",
       "row": "{{at}} · {{who}} · {{what}}",
       "actors": { "STAFF": "Staff", "CUSTOMER": "Customer", "SYSTEM": "Vendora", "WEBHOOK": "Shopify" }
+    },
+    "declineReasons": {
+      "PRICE": "Price too high",
+      "LEAD_TIME": "Delivery time too long",
+      "WENT_ELSEWHERE": "Bought elsewhere",
+      "NO_LONGER_NEEDED": "No longer needed",
+      "OTHER": "Other",
+      "NONE": "No reason given"
     },
     "errors": {
       "locationNotFound": "Company location not found.",
@@ -710,7 +721,7 @@
     "followUpNotViewed": { "subject": "Not opened yet: {{quoteLabel}}", "body": "{{quoteLabel}} was sent on {{date}} and the buyer hasn't opened it yet. A quick call or email may help.", "action": "Open quote" },
     "followUpNotOrdered": { "subject": "Opened, not ordered: {{quoteLabel}}", "body": "The buyer opened {{quoteLabel}} on {{date}} but hasn't ordered yet. Follow up while it's fresh.", "action": "Open quote" },
     "needsAttention": { "subject": "Needs attention: {{quoteLabel}}", "body": "Something on {{quoteLabel}} needs a person to look at it. Open the quote to see what to fix.", "action": "Open quote" },
-    "quoteDeclined": { "subject": "Declined: {{quoteLabel}}", "body": "The buyer declined {{quoteLabel}}. Their reason:", "action": "Open quote" },
+    "quoteDeclined": { "subject": "Declined: {{quoteLabel}}", "body": "The buyer declined {{quoteLabel}}. Reason: {{declineReason}}.", "action": "Open quote" },
     "changesRequested": { "subject": "Changes requested: {{quoteLabel}}", "body": "The buyer asked for changes to {{quoteLabel}}. Start a new version to answer them. Their message:", "action": "Open quote" },
     "quoteRequested": { "subject": "New quote request: {{quoteLabel}}", "body": "A buyer asked for a quote from the store. It is now {{quoteLabel}}, a draft quote with no one assigned. Check the prices, then submit it.", "action": "Open quote" }
   },

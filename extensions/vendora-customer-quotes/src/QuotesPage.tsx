@@ -35,6 +35,9 @@ type CustomerQuote = {
   paymentTerms: { name: string; depositPct: number | null } | null;
 };
 type QuoteAction = "decline" | "changes";
+// M12.1: same codes as DECLINE_REASONS in app/models/quote.ts.
+const DECLINE_REASONS = ["PRICE", "LEAD_TIME", "WENT_ELSEWHERE", "NO_LONGER_NEEDED", "OTHER"] as const;
+type DeclineReason = (typeof DECLINE_REASONS)[number];
 
 const api = async (path: string, init: RequestInit = {}) => {
   const token = await shopify.sessionToken.get();
@@ -82,6 +85,57 @@ const ReasonModal = (props: {
   );
 };
 
+// M12.1: a reason from the list is required; the message only for "Other".
+const DeclineModal = (props: { id: string; onSubmit: (reason: DeclineReason, message: string) => void }) => {
+  const { translate: t } = shopify.i18n;
+  const [reason, setReason] = useState<DeclineReason | "">("");
+  const [message, setMessage] = useState("");
+  const ready = reason !== "" && (reason !== "OTHER" || message.trim() !== "");
+  return (
+    <s-modal id={props.id} heading={t("declineTitle")}>
+      <s-stack direction="block" gap="base">
+        <s-select
+          label={t("declineReason")}
+          placeholder={t("chooseReason")}
+          required
+          value={reason}
+          onChange={(event: Event) => setReason((event.currentTarget as HTMLSelectElement).value as DeclineReason)}
+        >
+          {DECLINE_REASONS.map((code) => (
+            <s-option key={code} value={code}>
+              {t(`declineReasons.${code}`)}
+            </s-option>
+          ))}
+        </s-select>
+        <s-text-area
+          label={t(reason === "OTHER" ? "declineMessageRequired" : "declineMessage")}
+          name="message"
+          rows={3}
+          maxLength={1000}
+          value={message}
+          onInput={(event: Event) => setMessage((event.currentTarget as HTMLInputElement).value)}
+        ></s-text-area>
+      </s-stack>
+      <s-button
+        slot="primary-action"
+        variant="primary"
+        tone="critical"
+        disabled={!ready}
+        commandFor={props.id}
+        command="--hide"
+        onClick={() => {
+          if (reason === "") return;
+          props.onSubmit(reason, message.trim());
+          setReason("");
+          setMessage("");
+        }}
+      >
+        {t("decline")}
+      </s-button>
+    </s-modal>
+  );
+};
+
 // M9.3: the buyer's PO number, saved before they accept (it goes on the Shopify order).
 const PoNumberField = (props: { quoteId: string; poNumber: string | null; onSaved: () => void }) => {
   const { translate: t } = shopify.i18n;
@@ -120,7 +174,7 @@ const PAST = ["ORDERED", "DECLINED", "EXPIRED"];
 
 const QuoteCard = (props: {
   quote: CustomerQuote;
-  onAction: (action: QuoteAction, message: string) => void;
+  onAction: (action: QuoteAction, message: string, reason?: DeclineReason) => void;
   onAgain: (message: string) => void;
   onSaved: () => void;
 }) => {
@@ -186,13 +240,7 @@ const QuoteCard = (props: {
             submit={t("send")}
             onSubmit={(message) => props.onAction("changes", message)}
           />
-          <ReasonModal
-            id={`decline-${quote.id}`}
-            heading={t("declineTitle")}
-            label={t("reason")}
-            submit={t("decline")}
-            onSubmit={(message) => props.onAction("decline", message)}
-          />
+          <DeclineModal id={`decline-${quote.id}`} onSubmit={(reason, message) => props.onAction("decline", message, reason)} />
         </>
       )}
       {past && (
@@ -248,9 +296,9 @@ const QuotesPage = () => {
     load();
   }, []);
 
-  const act = async (id: string, action: QuoteAction, message: string) => {
+  const act = async (id: string, action: QuoteAction, message: string, reason?: DeclineReason) => {
     try {
-      await api(`/api/customer/quotes/${id}`, { method: "POST", body: JSON.stringify({ action, message }) });
+      await api(`/api/customer/quotes/${id}`, { method: "POST", body: JSON.stringify({ action, message, reason }) });
       shopify.toast.show(t(action === "decline" ? "declined" : "changesSent"));
     } catch (error) {
       console.error("Vendora quote action failed", error);
@@ -283,7 +331,7 @@ const QuotesPage = () => {
             <QuoteCard
               key={quote.id}
               quote={quote}
-              onAction={(action, message) => act(quote.id, action, message)}
+              onAction={(action, message, reason) => act(quote.id, action, message, reason)}
               onAgain={(message) => again(quote.id, message)}
               onSaved={load}
             />

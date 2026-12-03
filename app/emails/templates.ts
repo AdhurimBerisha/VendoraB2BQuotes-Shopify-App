@@ -26,6 +26,7 @@ type EmailParams = {
   comment?: string;
   reasons?: { code: string; detail?: string }[]; // approval reasons, translated per recipient
   date?: string;
+  declineReason?: string; // M12.1: DeclineReason code, translated per recipient
 };
 
 const escapeHtml = (value: string) =>
@@ -48,7 +49,8 @@ const layout = (o: { lang: string; title: string; paragraphs: string[]; action: 
 
 const renderEmail = (type: EmailType, params: EmailParams, t: TFunction, lang: string) => {
   const reasons = params.reasons?.map((reason) => t(`approval.reasons.${reason.code}`, { detail: reason.detail })).join("; ");
-  const values = { ...params, reasons };
+  const declineReason = params.declineReason ? t(`quote.declineReasons.${params.declineReason}`) : undefined;
+  const values = { ...params, reasons, declineReason };
   const subject = t(`email.${type}.subject`, values);
   const paragraphs = [t(`email.${type}.body`, values), ...(params.comment ? [`"${params.comment}"`] : [])];
   return {

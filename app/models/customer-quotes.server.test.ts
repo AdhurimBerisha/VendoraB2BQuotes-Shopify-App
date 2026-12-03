@@ -124,22 +124,38 @@ test("M10.4: the list carries the quote's payment terms", async () => {
 
 test("acting on another company's quote is a 404 (scenario 4)", async () => {
   const other = await sentQuote({ companyId: COMPANY_B });
-  expect(await statusOf(customerAction(actor, [COMPANY_A], other.id, "decline", "no"))).toBe(404);
+  expect(await statusOf(customerAction(actor, [COMPANY_A], other.id, "decline", "no", "PRICE"))).toBe(404);
   expect((await db.quote.findUniqueOrThrow({ where: { id: other.id } })).status).toBe("SENT");
 });
 
 test("decline: DECLINED, draft order deleted, audited as the customer, rep emailed", async () => {
   const quote = await sentQuote({ draftOrderId: "gid://shopify/DraftOrder/9" });
-  await customerAction(actor, [COMPANY_A], quote.id, "decline", "  Too expensive  ");
+  await customerAction(actor, [COMPANY_A], quote.id, "decline", "  Too expensive  ", "PRICE");
 
   const after = await db.quote.findUniqueOrThrow({ where: { id: quote.id } });
   expect(after.status).toBe("DECLINED");
+  expect(after.declineReason).toBe("PRICE");
   expect(after.syncStatus).toBe("QUEUED");
   expect(jobs("sync-draft-order")).toEqual([{ shop: SHOP, quoteId: quote.id, op: "delete" }]);
   const event = await db.auditEvent.findFirstOrThrow({ where: { shop: SHOP, quoteId: quote.id, action: "quote.declined" } });
-  expect(event).toMatchObject({ actorType: "CUSTOMER", actorId: actor.customerId, data: { message: "Too expensive" } });
+  expect(event).toMatchObject({ actorType: "CUSTOMER", actorId: actor.customerId, data: { reason: "PRICE", message: "Too expensive" } });
   expect(jobs("send-email")).toEqual([
-    expect.objectContaining({ type: "quoteDeclined", to: "rep@shop.test", params: expect.objectContaining({ comment: "Too expensive" }) }),
+    expect.objectContaining({
+      type: "quoteDeclined",
+      to: "rep@shop.test",
+      params: expect.objectContaining({ comment: "Too expensive", declineReason: "PRICE" }),
+    }),
+  ]);
+});
+
+test("decline (M12.1): a reason is required; the message only for OTHER", async () => {
+  const quote = await sentQuote();
+  expect(await statusOf(customerAction(actor, [COMPANY_A], quote.id, "decline", "Too expensive"))).toBe(400);
+  expect(await statusOf(customerAction(actor, [COMPANY_A], quote.id, "decline", " ", "OTHER"))).toBe(400);
+  await customerAction(actor, [COMPANY_A], quote.id, "decline", "", "WENT_ELSEWHERE");
+  expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).declineReason).toBe("WENT_ELSEWHERE");
+  expect(jobs("send-email")).toEqual([
+    expect.objectContaining({ params: expect.not.objectContaining({ comment: expect.anything() }) }),
   ]);
 });
 
@@ -158,7 +174,7 @@ test("request changes: stays SENT, needs attention, rep emailed", async () => {
 
 test("a quote that isn't SENT is a 409; an empty message a 400", async () => {
   const draft = await testQuote(SHOP, { overrides: { status: "DRAFT", assignedToUserId: REP } });
-  expect(await statusOf(customerAction(actor, [COMPANY_A], draft.id, "decline", "no"))).toBe(409);
+  expect(await statusOf(customerAction(actor, [COMPANY_A], draft.id, "decline", "no", "PRICE"))).toBe(409);
   const sent = await sentQuote();
   expect(await statusOf(customerAction(actor, [COMPANY_A], sent.id, "changes", "   "))).toBe(400);
   expect(enqueueMock).not.toHaveBeenCalled();
