@@ -1,6 +1,15 @@
 import { expect, test } from "vitest";
 import { D } from "../lib/money";
-import { type PricedLine, lineTotal, marginOf, quantityProblems, totals, unitPrice } from "./pricing";
+import {
+  type PricedLine,
+  breaksLabel,
+  lineTotal,
+  marginOf,
+  quantityProblems,
+  quotedUnitPrice,
+  totals,
+  unitPrice,
+} from "./pricing";
 
 const breaks = [
   { minimumQuantity: 10, price: D("45.00") },
@@ -8,12 +17,7 @@ const breaks = [
 ];
 const lineA: PricedLine = { quantity: 3, catalogPrice: D("100.00"), discountPct: D(10) };
 const lineB: PricedLine = { quantity: 20, catalogPrice: D("50.00"), priceBreaks: breaks };
-const lineC: PricedLine = {
-  quantity: 7,
-  catalogPrice: D("19.99"),
-  overridePrice: D("15.00"),
-  priceBreaks: [{ minimumQuantity: 5, price: D("18.00") }],
-};
+const lineC: PricedLine = { quantity: 7, catalogPrice: D("19.99"), overridePrice: D("15.00") };
 
 test("line discount: 3 × 100.00 − 10 % = 270.00", () => {
   expect(lineTotal(lineA, "USD").toFixed(2)).toBe("270.00");
@@ -26,8 +30,30 @@ test("price breaks: the highest reached break wins", () => {
   expect(unitPrice({ ...lineB, quantity: 10 }).toFixed(2)).toBe("45.00");
 });
 
-test("an override beats price breaks", () => {
+test("an override replaces the catalog price", () => {
   expect(lineTotal(lineC, "USD").toFixed(2)).toBe("105.00");
+});
+
+test("M12.3: below the first break the override applies, a reached break beats it", () => {
+  const tiered: PricedLine = { ...lineC, priceBreaks: [{ minimumQuantity: 10, price: D("12.00") }] };
+  expect(unitPrice(tiered).toFixed(2)).toBe("15.00");
+  expect(unitPrice({ ...tiered, quantity: 10 }).toFixed(2)).toBe("12.00");
+});
+
+test("M12.3: a saved line is priced from its stored breaks; old lines have none", () => {
+  const saved = {
+    quantity: 20,
+    catalogPrice: D("50.00"),
+    overridePrice: null,
+    priceBreaks: [
+      { minimumQuantity: 10, price: "45" },
+      { minimumQuantity: 20, price: "40" },
+    ],
+  };
+  expect(quotedUnitPrice(saved).toFixed(2)).toBe("40.00");
+  expect(quotedUnitPrice({ ...saved, priceBreaks: null }).toFixed(2)).toBe("50.00");
+  expect(breaksLabel(saved.priceBreaks, (value) => `$${value.toFixed(2)}`)).toBe("10+ $45.00 · 20+ $40.00");
+  expect(breaksLabel(null, (value) => value.toString())).toBe("");
 });
 
 test("quote totals with a 5 % quote discount", () => {

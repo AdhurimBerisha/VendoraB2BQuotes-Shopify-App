@@ -67,6 +67,13 @@
   white-space: nowrap;
 }
 
+/* M12.3: "Price breaks: 10+ $9.00 · 50+ $8.50" under the product. */
+.breaks {
+  display: block;
+  font-size: 0.875em;
+  color: var(--muted);
+}
+
 .note {
   white-space: pre-line;
   color: var(--muted);

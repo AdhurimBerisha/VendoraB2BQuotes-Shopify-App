@@ -202,6 +202,42 @@ test("lines are priced from Shopify: price break, title, problems", async () => 
     ["Product 4", "5.00", "35.00", ["QTY_NOT_INCREMENT", "OUT_OF_STOCK"]],
     ["Product 5", "7.00", "7.00", ["PRODUCT_NOT_ACTIVE", "CURRENCY_MISMATCH"]],
   ]);
+  // M12.3: Shopify's breaks are stored with the line, so the quoted unit price can be shown and sent.
+  expect(lines[0].priceBreaks).toEqual([
+    { minimumQuantity: 10, price: "45" },
+    { minimumQuantity: 20, price: "40" },
+  ]);
+  expect(lines[0].ownPriceBreaks).toBe(false);
+  expect(lines[1].priceBreaks).toBeNull();
+});
+
+test("M12.3: own price breaks replace Shopify's; an override drops Shopify's", async () => {
+  const priced = fakeShopify({
+    variants: {
+      "gid://shopify/ProductVariant/3": { price: "50.00", priceBreaks: [{ minimumQuantity: 10, price: "45.00" }] },
+    },
+  });
+  const { id } = await createQuote(staff(SHOP, priced.admin), { locationId: "gid://shopify/CompanyLocation/1" });
+
+  await saveDraftLines(
+    staff(SHOP, priced.admin),
+    id,
+    0,
+    [{ ...line(3, 25), priceBreaks: [{ minimumQuantity: 20, price: D("38") }, { minimumQuantity: 5, price: D("44") }] }],
+    null,
+  );
+  let [saved] = (await getQuote(SHOP, id)).currentVersion!.lines;
+  expect(saved.lineTotal.toFixed(2)).toBe("950.00"); // 25 × 38
+  expect(saved.priceBreaks).toEqual([
+    { minimumQuantity: 5, price: "44" },
+    { minimumQuantity: 20, price: "38" },
+  ]);
+  expect(saved.ownPriceBreaks).toBe(true);
+
+  await saveDraftLines(staff(SHOP, priced.admin), id, 1, [{ ...line(3, 25), overridePrice: D("48") }], null);
+  [saved] = (await getQuote(SHOP, id)).currentVersion!.lines;
+  expect(saved.lineTotal.toFixed(2)).toBe("1200.00"); // 25 × 48, Shopify's 45 break not applied
+  expect(saved.priceBreaks).toBeNull();
 });
 
 test("a deleted variant is rejected and nothing is saved", async () => {

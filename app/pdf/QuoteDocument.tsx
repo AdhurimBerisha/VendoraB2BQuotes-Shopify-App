@@ -99,7 +99,10 @@ const QuoteDocument = ({ q }: { q: QuotePdfData }) => {
         {q.lines.map((line) => (
           <View key={line.position} style={styles.row} wrap={false}>
             <Text style={styles.cSku}>{line.sku}</Text>
-            <Text style={styles.cTitle}>{line.title}</Text>
+            <View style={styles.cTitle}>
+              <Text>{line.title}</Text>
+              {line.priceBreaks && <Text style={styles.muted}>{t("publicQuote.priceBreaks", { breaks: line.priceBreaks })}</Text>}
+            </View>
             <Text style={styles.cQty}>{line.quantity}</Text>
             <Text style={styles.cUnit}>{line.unitPrice}</Text>
             <Text style={styles.cDisc}>{line.discount}</Text>

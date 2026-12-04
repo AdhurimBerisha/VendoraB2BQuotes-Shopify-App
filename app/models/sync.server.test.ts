@@ -137,6 +137,20 @@ test("a line without an override still sends the quoted catalog price, so Shopif
   expect(input.lineItems[0].priceOverride).toEqual({ amount: "10.00", currencyCode: "USD" });
 });
 
+test("B-34: a reached price break is the draft order's unit price, not the catalog price", async () => {
+  const shopify = fakeShopify();
+  const quote = await queuedQuote(); // catalogPrice 10
+  await db.quoteLine.updateMany({
+    where: { versionId: quote.currentVersionId! },
+    data: { quantity: 10, priceBreaks: [{ minimumQuantity: 10, price: "8" }] },
+  });
+
+  await runSync(shopify.admin, upsert(quote.id));
+
+  const input = shopify.drafts[0].input as { lineItems: Record<string, unknown>[] };
+  expect(input.lineItems[0].priceOverride).toEqual({ amount: "8.00", currencyCode: "USD" });
+});
+
 test("crash after Shopify created the order: retry adopts it, no duplicate", async () => {
   const shopify = fakeShopify();
   shopify.failNext("VendoraDraftOrderCreate", "crashAfterCommit");

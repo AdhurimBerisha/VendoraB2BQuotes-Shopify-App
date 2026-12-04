@@ -4,6 +4,7 @@ import { UserError } from "../../lib/errors";
 import { localDateString } from "../../lib/dates";
 import { createI18n } from "../../lib/i18n";
 import { formatMoney } from "../../lib/money";
+import { breaksLabel, quotedUnitPrice } from "../../models/pricing";
 import { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, recordView } from "../../models/public-quote.server";
 import styles from "./styles.module.css";
 
@@ -34,7 +35,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
           title: line.titleSnapshot,
           sku: line.sku ?? "",
           quantity: line.quantity,
-          unitPrice: money(line.overridePrice ?? line.catalogPrice),
+          unitPrice: money(quotedUnitPrice(line)),
+          priceBreaks: breaksLabel(line.priceBreaks, money), // M12.3
           discount: line.discountPct && !line.discountPct.isZero() ? `${line.discountPct.toString()} %` : "",
           lineTotal: money(line.lineTotal),
         })),
@@ -128,7 +130,12 @@ export default function PublicQuote() {
                   {quote.lines.map((line) => (
                     <tr key={line.id}>
                       <td>{line.sku}</td>
-                      <td>{line.title}</td>
+                      <td>
+                        {line.title}
+                        {line.priceBreaks && (
+                          <span className={styles.breaks}>{t("publicQuote.priceBreaks", { breaks: line.priceBreaks })}</span>
+                        )}
+                      </td>
                       <td className={styles.num}>{line.quantity}</td>
                       <td className={styles.num}>{line.unitPrice}</td>
                       <td className={styles.num}>{line.discount}</td>

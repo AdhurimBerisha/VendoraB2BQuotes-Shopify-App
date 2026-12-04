@@ -119,7 +119,9 @@ export default function Help() {
               <li>
                 Press <Ui>Add products</Ui>. Each line starts at the company&apos;s catalog price. Change the quantity,
                 or set <Ui>Your price</Ui> or a <Ui>Discount</Ui> % on a line. A quote discount applies to the whole
-                quote.
+                quote. The <Ui>Price breaks</Ui> button on a line adds lower prices for larger quantities (for example
+                10 or more at $9). The buyer sees them on the quote, and the draft order gets the price for the quoted
+                quantity.
               </li>
               <li>
                 Press <Ui>Save lines</Ui>. The totals update when you save.

@@ -10,34 +10,64 @@ import type { StaffActor } from "./actor";
 import { withoutItems } from "./attention";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
-import { type LineProblem, type PricedLine, lineKey, lineTotal, quantityProblems, totals } from "./pricing";
+import {
+  type LineProblem,
+  type PriceBreak,
+  type PricedLine,
+  lineKey,
+  lineTotal,
+  quantityProblems,
+  quotedUnitPrice,
+  storedBreaks,
+  totals,
+} from "./pricing";
 import { insertQuote, quoteFields, transition } from "./quote.server";
 
 // What staff choose per line. Catalog lines are priced from Shopify for the quote's company
 // location; custom lines (freight, fees, services; M9.2) carry their own title, unit price and
-// optional unit cost (M10.2).
+// optional unit cost (M10.2). priceBreaks are staff's own tiers (M12.3); none = Shopify's breaks apply.
 type DraftLineInput =
-  | { variantId: string; quantity: number; overridePrice?: Money | null; discountPct?: Money | null }
-  | { custom: { title: string; price: Money; cost?: Money | null }; quantity: number; discountPct?: Money | null };
+  | {
+      variantId: string;
+      quantity: number;
+      overridePrice?: Money | null;
+      discountPct?: Money | null;
+      priceBreaks?: PriceBreak[] | null;
+    }
+  | {
+      custom: { title: string; price: Money; cost?: Money | null };
+      quantity: number;
+      discountPct?: Money | null;
+      priceBreaks?: PriceBreak[] | null;
+    };
 
 // A saved line back to input (refresh, duplicate, import, keeping Shopify's version).
-const toLineInput = (line: QuoteLine): DraftLineInput =>
-  line.variantId
-    ? { variantId: line.variantId, quantity: line.quantity, overridePrice: line.overridePrice, discountPct: line.discountPct }
+const toLineInput = (line: QuoteLine): DraftLineInput => {
+  const priceBreaks = line.ownPriceBreaks ? storedBreaks(line.priceBreaks) : null;
+  return line.variantId
+    ? {
+        variantId: line.variantId,
+        quantity: line.quantity,
+        overridePrice: line.overridePrice,
+        discountPct: line.discountPct,
+        priceBreaks,
+      }
     : {
         custom: { title: line.titleSnapshot, price: line.catalogPrice, cost: line.unitCost },
         quantity: line.quantity,
         discountPct: line.discountPct,
+        priceBreaks,
       };
+};
 
 // A quote's lines copied into a new quote (duplicate, M10.8 request again). Override and custom
-// prices are in the old currency: in another currency they're dropped (custom lines entirely).
+// prices and own price breaks are in the old currency: in another currency they're dropped (custom lines entirely).
 // A percentage discount still makes sense.
 const copyLines = (lines: QuoteLine[], sameCurrency: boolean): DraftLineInput[] =>
   lines.flatMap((line): DraftLineInput[] => {
     const copy = toLineInput(line);
     if (sameCurrency) return [copy];
-    return "variantId" in copy ? [{ ...copy, overridePrice: null }] : [];
+    return "variantId" in copy ? [{ ...copy, overridePrice: null, priceBreaks: null }] : [];
   });
 
 const lineProblems = (
@@ -88,28 +118,42 @@ const priceLines = async (
   const costs = await unitCostsFor(admin, shop, variantIds);
   const found = skipMissing ? input.filter((line) => !("variantId" in line) || prices.has(line.variantId)) : input;
   const lines = found.map((line) => {
+    const ownBreaks = line.priceBreaks?.length ? line.priceBreaks : null;
     if ("custom" in line) {
       // No catalog, stock or quantity rules: the entered price is the list price.
-      const priced: PricedLine = { quantity: line.quantity, catalogPrice: line.custom.price, discountPct: line.discountPct ?? null };
+      const priced: PricedLine = {
+        quantity: line.quantity,
+        catalogPrice: line.custom.price,
+        discountPct: line.discountPct ?? null,
+        priceBreaks: ownBreaks ?? [],
+      };
       const unitCost = line.custom.cost ?? null;
-      return { kind: "custom" as const, title: line.custom.title, priced, unitCost, problems: [] as LineProblem[] };
+      return { kind: "custom" as const, title: line.custom.title, priced, ownBreaks: !!ownBreaks, unitCost, problems: [] as LineProblem[] };
     }
     const price = prices.get(line.variantId);
     if (!price) throw new UserError("quote.errors.variantNotFound", { variantId: line.variantId });
+    // Staff's own breaks, else Shopify's; an override replaces Shopify's pricing, breaks included.
+    const catalogBreaks = line.overridePrice
+      ? []
+      : price.priceBreaks.map((priceBreak) => ({ minimumQuantity: priceBreak.minimumQuantity, price: D(priceBreak.price) }));
     const priced: PricedLine = {
       quantity: line.quantity,
       catalogPrice: D(price.price),
       overridePrice: line.overridePrice ?? null,
       discountPct: line.discountPct ?? null,
-      priceBreaks: price.priceBreaks.map((priceBreak) => ({
-        minimumQuantity: priceBreak.minimumQuantity,
-        price: D(priceBreak.price),
-      })),
+      priceBreaks: ownBreaks ?? catalogBreaks,
     };
     // Costs are in the shop's currency: a quote in another currency has no margin (M10.2).
     const cost = costs.get(line.variantId);
     const unitCost = cost && cost.currencyCode === currency ? D(cost.amount) : null;
-    return { kind: "catalog" as const, price, priced, unitCost, problems: lineProblems(price, line.quantity, currency) };
+    return {
+      kind: "catalog" as const,
+      price,
+      priced,
+      ownBreaks: !!ownBreaks,
+      unitCost,
+      problems: lineProblems(price, line.quantity, currency),
+    };
   });
   return { lines, totals: totals(lines.map((line) => line.priced), quoteDiscountPct, currency) };
 };
@@ -134,6 +178,12 @@ const lineRows = (versionId: string, lines: PricedLines["lines"], currency: stri
       discountPct: priced.discountPct ?? null,
       lineTotal: lineTotal(priced, currency),
       problems: problems.length ? problems : undefined,
+      priceBreaks: priced.priceBreaks?.length
+        ? [...priced.priceBreaks]
+            .sort((a, b) => a.minimumQuantity - b.minimumQuantity)
+            .map((priceBreak) => ({ minimumQuantity: priceBreak.minimumQuantity, price: priceBreak.price.toString() }))
+        : undefined,
+      ownPriceBreaks: line.ownBreaks,
     };
   });
 
@@ -292,6 +342,8 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
             discountPct: line.discountPct,
             lineTotal: line.lineTotal,
             problems: line.problems ?? undefined,
+            priceBreaks: line.priceBreaks ?? undefined,
+            ownPriceBreaks: line.ownPriceBreaks,
           })),
         },
       },
@@ -381,13 +433,14 @@ type DiffLine = {
   overridePrice: Money | null;
   discountPct: Money | null;
   lineTotal: Money;
+  priceBreaks?: unknown;
 };
 
 // What changed from version `before` to `after`, per line (pure).
 const diffVersions = (before: { lines: DiffLine[] }, after: { lines: DiffLine[] }): LineDiff[] => {
   const view = (line: DiffLine): LineView => ({
     quantity: line.quantity,
-    unitPrice: (line.overridePrice ?? line.catalogPrice).toString(),
+    unitPrice: quotedUnitPrice(line).toString(),
     discountPct: line.discountPct?.toString() ?? null,
     lineTotal: line.lineTotal.toString(),
   });

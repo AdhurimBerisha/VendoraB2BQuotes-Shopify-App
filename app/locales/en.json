@@ -255,7 +255,20 @@
         "body": "Your changes are not saved. Reload to see the latest lines (your changes are discarded), or save yours over theirs.",
         "reload": "Reload latest",
         "overwrite": "Save mine anyway"
-      }
+      },
+      "priceBreaksFor": "Price breaks for {{product}}",
+      "priceBreaksValue": "Price breaks: {{breaks}}"
+    },
+    "breaks": {
+      "heading": "Price breaks: {{product}}",
+      "help": "A lower unit price from a quantity on. The buyer sees every break on the quote; the price for the quoted quantity goes on the draft order. A reached break replaces Your price. Leave empty to use the catalog's price breaks from Shopify.",
+      "fromQuantity": "From quantity",
+      "unitPrice": "Unit price",
+      "quantityError": "Whole number from 2 to 100,000, once per line",
+      "add": "Add break",
+      "remove": "Remove break",
+      "done": "Done",
+      "cancel": "Cancel"
     },
     "totals": {
       "list": "Catalog total: {{amount}}",
@@ -736,6 +749,7 @@
     "title": "Quote {{number}} – version {{version}}",
     "skip": "Skip to quote",
     "superseded": "This quote was updated. Check your email for the latest version.",
+    "priceBreaks": "Price breaks: {{breaks}}",
     "validUntil": "Valid until {{date}}",
     "paymentTerms": "Payment terms: {{terms}}",
     "paymentTermsDeposit": "Payment terms: {{terms}} · {{pct}} % deposit at checkout",

@@ -12,16 +12,36 @@ type PricedLine = {
   priceBreaks?: PriceBreak[];
 };
 
-// Unit price before the line discount: override > best reached price break > catalog price.
+// Unit price before the line discount: best reached price break > override > catalog price.
+// Callers pass only the breaks in effect (M12.3): staff's own, or Shopify's when there is no override.
 const unitPrice = (line: PricedLine): Money => {
-  if (line.overridePrice) return line.overridePrice;
   let best: PriceBreak | undefined;
   for (const priceBreak of line.priceBreaks ?? []) {
     if (line.quantity < priceBreak.minimumQuantity) continue;
     if (!best || priceBreak.minimumQuantity > best.minimumQuantity) best = priceBreak;
   }
-  return best ? best.price : line.catalogPrice;
+  return best?.price ?? line.overridePrice ?? line.catalogPrice;
 };
+
+// QuoteLine.priceBreaks (M12.3): written only by lineRows, prices as strings.
+const storedBreaks = (json: unknown): PriceBreak[] =>
+  Array.isArray(json)
+    ? (json as { minimumQuantity: number; price: string }[]).map((priceBreak) => ({
+        minimumQuantity: priceBreak.minimumQuantity,
+        price: D(priceBreak.price),
+      }))
+    : [];
+
+type StoredLine = { quantity: number; catalogPrice: Money; overridePrice: Money | null; priceBreaks?: unknown };
+
+// The unit price a saved line was quoted at (pages, PDF, draft order).
+const quotedUnitPrice = (line: StoredLine): Money => unitPrice({ ...line, priceBreaks: storedBreaks(line.priceBreaks) });
+
+// "10+ $9.00 · 50+ $8.50"; "" without breaks.
+const breaksLabel = (json: unknown, money: (value: Money) => string) =>
+  storedBreaks(json)
+    .map((priceBreak) => `${priceBreak.minimumQuantity}+ ${money(priceBreak.price)}`)
+    .join(" · ");
 
 // Line total after the line discount, computed the way the draft order is (B-33): Shopify gets the
 // unit price rounded to the currency, and rounds a percentage discount on the line total down.
@@ -132,5 +152,18 @@ const linesKey = (lines: { variantId: string | null; title: string; quantity: nu
     .sort()
     .join("|");
 
-export { BLOCKING, discountPctOf, lineKey, lineTotal, linesKey, marginOf, quantityProblems, totals, unitPrice };
+export {
+  BLOCKING,
+  breaksLabel,
+  discountPctOf,
+  lineKey,
+  lineTotal,
+  linesKey,
+  marginOf,
+  quantityProblems,
+  quotedUnitPrice,
+  storedBreaks,
+  totals,
+  unitPrice,
+};
 export type { LineProblem, Margin, MarginLine, PriceBreak, PricedLine, QuantityRule, Totals };

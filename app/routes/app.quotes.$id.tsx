@@ -20,7 +20,7 @@ import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionI
 import { resolveAttention } from "../models/attention-actions.server";
 import { quoteHistory } from "../models/audit.server";
 import { can, requirePermission } from "../models/permissions";
-import { BLOCKING, type LineProblem, marginOf } from "../models/pricing";
+import { BLOCKING, type LineProblem, breaksLabel, marginOf, storedBreaks } from "../models/pricing";
 import { cancelQuote, getQuote, quoteLabel, savePaymentTerms, setExpiry, setPoNumber } from "../models/quote.server";
 import { getShop } from "../models/shop.server";
 import { listStaff } from "../models/staff.server";
@@ -129,6 +129,14 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         discountPct: percentText(line.discountPct),
         lineTotal: money(line.lineTotal),
         problems: problemsOf(line.problems),
+        // M12.3: staff's own breaks are edited; the label also shows Shopify's.
+        priceBreaks: line.ownPriceBreaks
+          ? storedBreaks(line.priceBreaks).map((priceBreak) => ({
+              minimumQuantity: String(priceBreak.minimumQuantity),
+              price: priceBreak.price.toString(),
+            }))
+          : [],
+        breaksLabel: breaksLabel(line.priceBreaks, money),
         // M10.2, empty unless this staff member may see costs (never sent to the browser otherwise).
         unitCost: showCosts ? percentText(line.unitCost) : "",
         cost: showCosts && line.unitCost ? money(line.unitCost) : "",
@@ -227,28 +235,38 @@ const optionalDecimal = (max?: number) =>
     .refine((value) => value === "" || (/^\d{1,10}(\.\d{1,4})?$/.test(value) && (max === undefined || Number(value) <= max)))
     .transform((value) => (value === "" ? null : D(value)));
 
+const requiredDecimal = optionalDecimal().transform((value, ctx) => {
+  if (value !== null) return value;
+  ctx.addIssue({ code: "custom", message: "price required" });
+  return z.NEVER;
+});
+
 const quantitySchema = z.coerce.number().int().min(1).max(100_000);
+// M12.3: staff's own price breaks; none = Shopify's breaks apply.
+const priceBreaksSchema = z
+  .array(z.object({ minimumQuantity: z.coerce.number().int().min(2).max(100_000), price: requiredDecimal }))
+  .max(5)
+  .default([])
+  .refine((breaks) => new Set(breaks.map((priceBreak) => priceBreak.minimumQuantity)).size === breaks.length);
 const lineSchema = z.union([
   z.object({
     variantId: gid("ProductVariant"),
     quantity: quantitySchema,
     overridePrice: optionalDecimal(),
     discountPct: optionalDecimal(100),
+    priceBreaks: priceBreaksSchema,
   }),
   // M9.2: freight, fees, services: a name and a price, no product.
   z.object({
     custom: z.object({
       title: z.string().trim().min(1).max(255),
-      price: optionalDecimal().transform((value, ctx) => {
-        if (value !== null) return value;
-        ctx.addIssue({ code: "custom", message: "price required" });
-        return z.NEVER;
-      }),
+      price: requiredDecimal,
       // M10.2: left out by staff who can't see costs, so the saved cost is kept.
       cost: optionalDecimal().optional(),
     }),
     quantity: quantitySchema,
     discountPct: optionalDecimal(100),
+    priceBreaks: priceBreaksSchema,
   }),
 ]);
 
@@ -691,7 +709,10 @@ type EditLine = {
   unitCost: string; // M10.2: a custom line's cost as typed; "" = none
   cost: string; // formatted, saved lines only
   marginPct: string; // saved lines only
+  priceBreaks: EditBreak[]; // M12.3: staff's own; [] = Shopify's apply
+  breaksLabel: string; // the breaks in effect, as saved
 };
+type EditBreak = { minimumQuantity: string; price: string };
 
 const quantityError = (value: string) => !/^\d+$/.test(value) || +value < 1 || +value > 100_000;
 const decimalError = (value: string, max?: number) => {
@@ -752,6 +773,34 @@ function LinesSection({
     setLines((current) => current.filter((_, i) => i !== index));
     setDirty(true);
   };
+  // M12.3: one modal edits the price breaks of the line at breaksIndex.
+  const [breaksIndex, setBreaksIndex] = useState<number | null>(null);
+  const [draftBreaks, setDraftBreaks] = useState<EditBreak[]>([]);
+  const openBreaks = (index: number) => {
+    setBreaksIndex(index);
+    const own = lines[index].priceBreaks;
+    setDraftBreaks(own.length ? own : [{ minimumQuantity: "", price: "" }]);
+  };
+  const filledBreaks = draftBreaks.filter((row) => row.minimumQuantity.trim() !== "" || row.price.trim() !== "");
+  const breakQuantityError = (row: EditBreak) =>
+    !/^\d+$/.test(row.minimumQuantity) ||
+    +row.minimumQuantity < 2 ||
+    +row.minimumQuantity > 100_000 ||
+    filledBreaks.filter((other) => other.minimumQuantity === row.minimumQuantity).length > 1;
+  const breakPriceError = (row: EditBreak) => row.price.trim() === "" || decimalError(row.price);
+  const breaksInvalid = filledBreaks.some((row) => breakQuantityError(row) || breakPriceError(row));
+  const applyBreaks = () => {
+    if (breaksIndex === null) return;
+    const rows = [...filledBreaks].sort((a, b) => +a.minimumQuantity - +b.minimumQuantity);
+    setLines((current) =>
+      current.map((line, i) =>
+        i === breaksIndex
+          ? { ...line, priceBreaks: rows, breaksLabel: rows.map((row) => `${row.minimumQuantity}+ ${row.price}`).join(" · ") }
+          : line,
+      ),
+    );
+    setDirty(true);
+  };
   const addProducts = async () => {
     // B-9: active, published products only, no gift cards (the server checks again).
     // A product picker, not a variant one: the variant picker shows only variant titles, so
@@ -789,6 +838,8 @@ function LinesSection({
           unitCost: "",
           cost: "",
           marginPct: "",
+          priceBreaks: [],
+          breaksLabel: "",
         })),
     ]);
     setDirty(true);
@@ -811,6 +862,8 @@ function LinesSection({
         unitCost: "",
         cost: "",
         marginPct: "",
+        priceBreaks: [],
+        breaksLabel: "",
       },
     ]);
     setDirty(true);
@@ -839,8 +892,15 @@ function LinesSection({
                   custom: { title: line.title, price: line.overridePrice, ...(costs.show ? { cost: line.unitCost } : {}) },
                   quantity: line.quantity,
                   discountPct: line.discountPct,
+                  priceBreaks: line.priceBreaks,
                 }
-              : { variantId: line.variantId, quantity: line.quantity, overridePrice: line.overridePrice, discountPct: line.discountPct },
+              : {
+                  variantId: line.variantId,
+                  quantity: line.quantity,
+                  overridePrice: line.overridePrice,
+                  discountPct: line.discountPct,
+                  priceBreaks: line.priceBreaks,
+                },
           ),
         ),
       },
@@ -908,6 +968,9 @@ function LinesSection({
                       )}
                       {line.custom && <s-text color="subdued">{t("quote.lines.customItem")}</s-text>}
                       {line.sku && <s-text color="subdued">{line.sku}</s-text>}
+                      {line.breaksLabel && (
+                        <s-text color="subdued">{t("quote.lines.priceBreaksValue", { breaks: line.breaksLabel })}</s-text>
+                      )}
                       {line.problems.map((problem) => (
                         <s-text key={problem} tone={BLOCKING.includes(problem) ? "critical" : "caution"}>
                           {t(`problems.${problem}`)}
@@ -1000,6 +1063,14 @@ function LinesSection({
                     <s-table-cell>
                       <s-button
                         variant="tertiary"
+                        icon="price-list"
+                        accessibilityLabel={t("quote.lines.priceBreaksFor", { product: line.title || t("quote.lines.customItem") })}
+                        commandFor="price-breaks-modal"
+                        command="--show"
+                        onClick={() => openBreaks(index)}
+                      ></s-button>
+                      <s-button
+                        variant="tertiary"
                         icon="delete"
                         accessibilityLabel={t("quote.lines.removeFor", { product: line.title || t("quote.lines.customItem") })}
                         onClick={() => remove(index)}
@@ -1010,6 +1081,67 @@ function LinesSection({
               ))}
             </s-table-body>
           </s-table>
+        )}
+        {editable && (
+          <s-modal
+            id="price-breaks-modal"
+            heading={t("quote.breaks.heading", { product: (breaksIndex !== null && lines[breaksIndex]?.title) || t("quote.lines.customItem") })}
+          >
+            <s-stack direction="block" gap="base">
+              <s-paragraph>{t("quote.breaks.help")}</s-paragraph>
+              {draftBreaks.map((row, rowIndex) => {
+                const filled = row.minimumQuantity.trim() !== "" || row.price.trim() !== "";
+                const setRow = (field: keyof EditBreak, value: string) =>
+                  setDraftBreaks((current) => current.map((item, i) => (i === rowIndex ? { ...item, [field]: value } : item)));
+                return (
+                  <s-grid key={rowIndex} gridTemplateColumns="1fr 1fr auto" gap="small-200" alignItems="end">
+                    <s-number-field
+                      label={t("quote.breaks.fromQuantity")}
+                      value={row.minimumQuantity}
+                      min={2}
+                      max={100000}
+                      step={1}
+                      error={filled && breakQuantityError(row) ? t("quote.breaks.quantityError") : undefined}
+                      onInput={(event) => setRow("minimumQuantity", event.currentTarget.value)}
+                    ></s-number-field>
+                    <s-number-field
+                      label={t("quote.breaks.unitPrice")}
+                      value={row.price}
+                      min={0}
+                      step={0.01}
+                      prefix={currency}
+                      error={filled && breakPriceError(row) ? t("quote.lines.priceError") : undefined}
+                      onInput={(event) => setRow("price", event.currentTarget.value)}
+                    ></s-number-field>
+                    <s-button
+                      variant="tertiary"
+                      icon="delete"
+                      accessibilityLabel={t("quote.breaks.remove")}
+                      onClick={() => setDraftBreaks((current) => current.filter((_, i) => i !== rowIndex))}
+                    ></s-button>
+                  </s-grid>
+                );
+              })}
+              {draftBreaks.length < 5 && (
+                <s-button onClick={() => setDraftBreaks((current) => [...current, { minimumQuantity: "", price: "" }])}>
+                  {t("quote.breaks.add")}
+                </s-button>
+              )}
+            </s-stack>
+            <s-button
+              slot="primary-action"
+              variant="primary"
+              disabled={breaksInvalid}
+              commandFor="price-breaks-modal"
+              command="--hide"
+              onClick={applyBreaks}
+            >
+              {t("quote.breaks.done")}
+            </s-button>
+            <s-button slot="secondary-actions" commandFor="price-breaks-modal" command="--hide">
+              {t("quote.breaks.cancel")}
+            </s-button>
+          </s-modal>
         )}
 
         <s-grid gridTemplateColumns="1fr 1fr" gap="base">
