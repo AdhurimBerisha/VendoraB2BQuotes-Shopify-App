@@ -785,6 +785,7 @@
     "paymentTermsDeposit": "Payment terms: {{terms}} · {{pct}} % deposit at checkout",
     "linesCaption": "Quote lines",
     "total": "Total (excl. tax and shipping)",
+    "quoteDiscount": "Quote discount",
     "note": "Note",
     "downloadPdf": "Download PDF",
     "accept": "Review and accept",
