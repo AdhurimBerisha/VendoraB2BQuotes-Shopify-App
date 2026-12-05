@@ -6,9 +6,10 @@ import { parseRules } from "../models/approval";
 import { decide, saveApprovalRules, submitQuote } from "../models/approval.server";
 import { resolveAttention } from "../models/attention-actions.server";
 import { audit, quoteHistory } from "../models/audit.server";
-import { customerAction, customerSetPoNumber, listCustomerQuotes } from "../models/customer-quotes.server";
+import { customerAction, customerMessage, customerSetPoNumber, listCustomerQuotes } from "../models/customer-quotes.server";
 import { commitImport, startImport } from "../models/import.server";
 import { listFailedJobs, retryFailedJob } from "../models/jobs.server";
+import { postStaffMessage } from "../models/messages.server";
 import { loadQuotePdfData } from "../models/pdf.server";
 import { redactCustomer, redactShop } from "../models/privacy.server";
 import {
@@ -57,6 +58,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "audit.quoteHistory": HERE,
   "customer-quotes.authenticateCustomer": NA("shop from the verified session token"),
   "customer-quotes.customerAction": HERE,
+  "customer-quotes.customerMessage": HERE,
   "customer-quotes.customerSetPoNumber": HERE,
   "customer-quotes.listCustomerQuotes": HERE,
   "customer-quotes.shopFromDest": NA("pure"),
@@ -73,6 +75,10 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "import.validateRows": NA("pure"),
   "jobs.listFailedJobs": "jobs.server.test.ts",
   "jobs.retryFailedJob": "jobs.server.test.ts",
+  "messages.addMessage": NA("internal; every caller found the quote in its shop first"),
+  "messages.listMessages": NA("where { shop, quoteId }"),
+  "messages.postBuyerMessage": NA("takes a quote the caller already found for the buyer"),
+  "messages.postStaffMessage": HERE,
   "notify.adminUrl": NA("pure"),
   "notify.notify": "notify.server.test.ts",
   "shop.assertB2b": NA("own shop only, no id"),
@@ -93,6 +99,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "public-quote.acceptPublicQuote": "routes/q.$token/route.test.ts",
   "public-quote.findPublicQuote": "routes/q.$token/route.test.ts",
   "public-quote.notFound": NA("pure"),
+  "public-quote.postPublicMessage": NA("quote and shop from the signed token (findPublicQuote)"),
   "public-quote.recordView": NA("takes a quote already found by findPublicQuote"),
   "quote-request.createQuoteFromFlow": NA("creates in the shop Flow signed for; dedupe lookup is shop-scoped"),
   "quote-request.createRequestedQuote": NA("creates; location checked against the buyer in Shopify"),
@@ -144,6 +151,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "sync.SyncInFlight": NA("error class"),
   "sync.giveUpInvoice": HERE,
   "sync.giveUpSync": HERE,
+  "sync.queueSync": NA("inside requestSync / the buyer's choice; quote found by shop first"),
   "sync.requestSync": HERE,
   "sync.runSendInvoice": NA("job; shop from our own job data"),
   "sync.runSync": "sync.server.test.ts",
@@ -241,6 +249,8 @@ describe("shop B can't touch shop A's quote", () => {
     ["loadQuotePdfData", () => loadQuotePdfData(shopify.admin, SHOP_B, QUOTE_A), NotFoundError],
     ["customerAction", () => customerAction(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "decline", "no", "PRICE"), NotFoundError],
     ["customerSetPoNumber", () => customerSetPoNumber(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "PO-B"), NotFoundError],
+    ["customerMessage", () => customerMessage(customerB(), ["gid://shopify/Company/1"], QUOTE_A, "hello"), NotFoundError],
+    ["postStaffMessage", () => postStaffMessage(actorB(), QUOTE_A, "hello"), NotFoundError],
     ["requestQuoteAgain", () => requestQuoteAgain(shopify.admin, customerB(), ["gid://shopify/Company/1"], QUOTE_A, ""), NotFoundError],
   ];
 
@@ -307,6 +317,7 @@ test("a VIEWER can't call any function that changes data", async () => {
     ["duplicateQuote", () => duplicateQuote(viewer, QUOTE_A)],
     ["requestSync", () => requestSync(viewer, QUOTE_A)],
     ["sendQuote", () => sendQuote(viewer, QUOTE_A, "")],
+    ["postStaffMessage", () => postStaffMessage(viewer, QUOTE_A, "hello")],
     ["resolveAttention", () => resolveAttention(viewer, QUOTE_A, "PRICE_MISMATCH", "dismiss")],
     ["startImport", () => startImport(viewer, QUOTE_A, new File(["sku,quantity\n"], "a.csv"))],
     ["commitImport", () => commitImport(viewer, "any", "append")],

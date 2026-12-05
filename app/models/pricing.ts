@@ -12,16 +12,42 @@ type PricedLine = {
   priceBreaks?: PriceBreak[];
 };
 
-// Unit price before the line discount: override > best reached price break > catalog price.
+// Unit price before the line discount: best reached price break > override > catalog price.
+// Callers pass only the breaks in effect (M12.3): staff's own, or Shopify's when there is no override.
 const unitPrice = (line: PricedLine): Money => {
-  if (line.overridePrice) return line.overridePrice;
   let best: PriceBreak | undefined;
   for (const priceBreak of line.priceBreaks ?? []) {
     if (line.quantity < priceBreak.minimumQuantity) continue;
     if (!best || priceBreak.minimumQuantity > best.minimumQuantity) best = priceBreak;
   }
-  return best ? best.price : line.catalogPrice;
+  return best?.price ?? line.overridePrice ?? line.catalogPrice;
 };
+
+// QuoteLine.priceBreaks (M12.3): written only by lineRows, prices as strings.
+const storedBreaks = (json: unknown): PriceBreak[] =>
+  Array.isArray(json)
+    ? (json as { minimumQuantity: number; price: string }[]).map((priceBreak) => ({
+        minimumQuantity: priceBreak.minimumQuantity,
+        price: D(priceBreak.price),
+      }))
+    : [];
+
+type StoredLine = { quantity: number; catalogPrice: Money; overridePrice: Money | null; priceBreaks?: unknown };
+
+// A saved line as priced input again (its breaks are the ones in effect).
+const storedPriced = (line: StoredLine & { discountPct?: Money | null }): PricedLine => ({
+  ...line,
+  priceBreaks: storedBreaks(line.priceBreaks),
+});
+
+// The unit price a saved line was quoted at (pages, PDF, draft order).
+const quotedUnitPrice = (line: StoredLine): Money => unitPrice(storedPriced(line));
+
+// "10+ $9.00 · 50+ $8.50"; "" without breaks.
+const breaksLabel = (json: unknown, money: (value: Money) => string) =>
+  storedBreaks(json)
+    .map((priceBreak) => `${priceBreak.minimumQuantity}+ ${money(priceBreak.price)}`)
+    .join(" · ");
 
 // Line total after the line discount, computed the way the draft order is (B-33): Shopify gets the
 // unit price rounded to the currency, and rounds a percentage discount on the line total down.
@@ -44,6 +70,16 @@ type Totals = {
   effectiveDiscountPct: Money; // discountTotal / listTotal × 100 (approval rules, M2.5)
 };
 
+// Rounded down like Shopify's percentage discount on the draft order (B-33).
+const quoteDiscountOf = (subtotal: Money, quoteDiscountPct: Money | null | undefined, currency: string): Money =>
+  quoteDiscountPct ? roundMoneyDown(subtotal.mul(quoteDiscountPct).div(100), currency) : ZERO;
+
+// M12.4: the public page's total for the buyer's choice: chosen line totals minus the quote discount.
+const chosenTotal = (lineTotals: Money[], quoteDiscountPct: Money | null, currency: string): Money => {
+  const subtotal = sum(lineTotals);
+  return subtotal.minus(quoteDiscountOf(subtotal, quoteDiscountPct, currency));
+};
+
 const totals = (
   lines: PricedLine[],
   quoteDiscountPct: Money | null | undefined,
@@ -51,10 +87,7 @@ const totals = (
 ): Totals => {
   const listTotal = sum(lines.map((line) => roundMoney(line.catalogPrice.mul(line.quantity), currency)));
   const subtotal = sum(lines.map((line) => lineTotal(line, currency)));
-  // Rounded down like Shopify's percentage discount on the draft order (B-33).
-  const quoteDiscount = quoteDiscountPct
-    ? roundMoneyDown(subtotal.mul(quoteDiscountPct).div(100), currency)
-    : ZERO;
+  const quoteDiscount = quoteDiscountOf(subtotal, quoteDiscountPct, currency);
   const total = subtotal.minus(quoteDiscount);
   const discountTotal = listTotal.minus(total);
   const effectiveDiscountPct = discountPctOf(listTotal, discountTotal);
@@ -86,6 +119,86 @@ const marginOf = (lines: MarginLine[], subtotal: Money, total: Money): Margin =>
   const marginPct =
     linesWithCost === 0 || revenue.isZero() ? null : revenue.minus(cost).div(revenue).mul(100).toDecimalPlaces(1);
   return { revenue, cost, marginPct, linesWithCost, lines: lines.length };
+};
+
+// M12.4: null = required; OPTIONAL = the buyer may add it; A–E = alternatives, the buyer takes one per group.
+const CHOICES = ["OPTIONAL", "A", "B", "C", "D", "E"] as const;
+type Choice = (typeof CHOICES)[number];
+const GROUPS: readonly string[] = CHOICES.slice(1);
+const isGroup = (choice: string | null) => choice !== null && GROUPS.includes(choice);
+
+// The default choice, per line in position order: required in, optional out, first of each group in.
+const defaultSelection = (choices: (string | null)[]): boolean[] => {
+  const seen = new Set<string>();
+  return choices.map((choice) => {
+    if (choice === null) return true;
+    if (!isGroup(choice) || seen.has(choice)) return false;
+    seen.add(choice);
+    return true;
+  });
+};
+
+// Every choice the buyer could make (selected per line): each optional line in or out × one line per group.
+// Approvals check all of them (worstChoice), so their number is capped on save (MAX_SELECTIONS).
+const MAX_SELECTIONS = 256;
+const selectionCount = (choices: (string | null)[]) => {
+  let count = 1;
+  for (const choice of choices) if (choice === "OPTIONAL") count *= 2;
+  for (const group of new Set(choices.filter(isGroup))) count *= choices.filter((choice) => choice === group).length;
+  return count;
+};
+const selections = (choices: (string | null)[]): boolean[][] => {
+  let result = [choices.map((choice) => choice === null)];
+  const pick = (selection: boolean[], index: number) => selection.map((value, i) => value || i === index);
+  choices.forEach((choice, index) => {
+    if (choice === "OPTIONAL") result = result.flatMap((selection) => [selection, pick(selection, index)]);
+  });
+  for (const group of new Set(choices.filter(isGroup))) {
+    const members = choices.flatMap((choice, index) => (choice === group ? [index] : []));
+    result = result.flatMap((selection) => members.map((index) => pick(selection, index)));
+  }
+  return result;
+};
+
+// Staff's line types, checked on save: a group needs 2+ lines, not every line may be optional, and the
+// buyer may have at most MAX_SELECTIONS possible choices.
+const choiceError = (choices: (string | null)[]): "groupTooSmall" | "allOptional" | "tooManyChoices" | null => {
+  const counts = new Map<string, number>();
+  for (const choice of choices) if (isGroup(choice)) counts.set(choice!, (counts.get(choice!) ?? 0) + 1);
+  if ([...counts.values()].some((count) => count < 2)) return "groupTooSmall";
+  if (choices.length > 0 && choices.every((choice) => choice === "OPTIONAL")) return "allOptional";
+  if (selectionCount(choices) > MAX_SELECTIONS) return "tooManyChoices";
+  return null;
+};
+
+// M12.4: what the approval rules check on a quote with choices: the worst of every choice the buyer
+// could make (highest discount %, highest total, lowest margin), so no pick escapes a rule.
+type ChoiceLine = StoredLine & MarginLine & { discountPct: Money | null; choice: string | null };
+const worstChoice = (lines: ChoiceLine[], quoteDiscountPct: Money | null, currency: string) => {
+  let effectiveDiscountPct = ZERO;
+  let total = ZERO;
+  let marginPct: Money | null = null;
+  for (const selection of selections(lines.map((line) => line.choice))) {
+    const chosen = lines.filter((_, index) => selection[index]);
+    const sums = totals(chosen.map(storedPriced), quoteDiscountPct, currency);
+    if (sums.effectiveDiscountPct.gt(effectiveDiscountPct)) effectiveDiscountPct = sums.effectiveDiscountPct;
+    if (sums.total.gt(total)) total = sums.total;
+    const margin = marginOf(chosen, sums.subtotal, sums.total).marginPct;
+    if (margin !== null && (marginPct === null || margin.lt(marginPct))) marginPct = margin;
+  }
+  return { effectiveDiscountPct, total, marginPct };
+};
+
+// M12.4: the buyer's picks → selected per line, or null when they don't fit the quote (an id that
+// isn't optional or in a group, or not exactly one pick per group). Required lines are always in.
+const buyerSelection = (lines: { id: string; choice: string | null }[], picked: string[]): boolean[] | null => {
+  const ids = new Set(picked);
+  if ([...ids].some((id) => !lines.some((line) => line.id === id && line.choice !== null))) return null;
+  const groups = new Set(lines.flatMap((line) => (isGroup(line.choice) ? [line.choice] : [])));
+  for (const group of groups) {
+    if (lines.filter((line) => line.choice === group && ids.has(line.id)).length !== 1) return null;
+  }
+  return lines.map((line) => line.choice === null || ids.has(line.id));
 };
 
 type LineProblem =
@@ -132,5 +245,27 @@ const linesKey = (lines: { variantId: string | null; title: string; quantity: nu
     .sort()
     .join("|");
 
-export { BLOCKING, discountPctOf, lineKey, lineTotal, linesKey, marginOf, quantityProblems, totals, unitPrice };
-export type { LineProblem, Margin, MarginLine, PriceBreak, PricedLine, QuantityRule, Totals };
+export {
+  BLOCKING,
+  CHOICES,
+  breaksLabel,
+  buyerSelection,
+  choiceError,
+  chosenTotal,
+  defaultSelection,
+  discountPctOf,
+  isGroup,
+  lineKey,
+  lineTotal,
+  linesKey,
+  marginOf,
+  quantityProblems,
+  quotedUnitPrice,
+  selections,
+  storedBreaks,
+  storedPriced,
+  totals,
+  unitPrice,
+  worstChoice,
+};
+export type { Choice, LineProblem, Margin, MarginLine, PriceBreak, PricedLine, QuantityRule, Totals };

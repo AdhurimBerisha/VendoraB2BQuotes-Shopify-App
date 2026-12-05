@@ -20,9 +20,10 @@ import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionI
 import { resolveAttention } from "../models/attention-actions.server";
 import { quoteHistory } from "../models/audit.server";
 import { can, requirePermission } from "../models/permissions";
-import { BLOCKING, type LineProblem, marginOf } from "../models/pricing";
+import { BLOCKING, CHOICES, type LineProblem, breaksLabel, marginOf, storedBreaks } from "../models/pricing";
 import { cancelQuote, getQuote, quoteLabel, savePaymentTerms, setExpiry, setPoNumber } from "../models/quote.server";
 import { getShop } from "../models/shop.server";
+import { listMessages, postStaffMessage } from "../models/messages.server";
 import { listStaff } from "../models/staff.server";
 import { requestSync, sendQuote } from "../models/sync.server";
 import { logger } from "../lib/logger.server";
@@ -55,7 +56,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const money = (value: Money) => formatMoney(value, quote.currencyCode, actor.locale);
   const when = (date: Date) => formatDateTime(date, actor.locale, timezone);
 
-  const [versions, events, staff, pendingApproval, location, contact, draft, seesCosts] = await Promise.all([
+  const [versions, events, staff, pendingApproval, location, contact, draft, seesCosts, messages] = await Promise.all([
     db.quoteVersion.findMany({
       where: { quoteId: quote.id },
       include: { lines: { orderBy: { position: "asc" } } },
@@ -71,11 +72,14 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     quote.draftOrderId ? orNull("draft order", () => getDraftOrderSummary(actor.admin, quote.draftOrderId!)) : null,
     // M10.2: Shopify's "View product costs" decides who sees costs and margins.
     actor.userId === null ? false : orNull("cost access", () => canViewCosts(actor.admin, actor.shop, actor.userId!.toString())),
+    listMessages(actor.shop, quote.id), // M12.5
   ]);
   // Costs are in the shop's currency, so only quotes in that currency have a margin (M10.2).
   const shopCurrency = shop?.currencyCode ?? quote.currencyCode;
   const showCosts = seesCosts === true && quote.currencyCode === shopCurrency;
-  const margin = version && showCosts ? marginOf(version.lines, version.subtotal, version.total) : null;
+  // M12.4: the quote's margin is over the chosen lines, like its totals.
+  const margin =
+    version && showCosts ? marginOf(version.lines.filter((line) => line.selected), version.subtotal, version.total) : null;
   const staffName = (userId: bigint | string | null) =>
     userId === null ? null : (staff.find((member) => member.shopifyUserId.toString() === userId.toString())?.displayName ?? null);
   const address = location?.shippingAddress;
@@ -129,6 +133,16 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         discountPct: percentText(line.discountPct),
         lineTotal: money(line.lineTotal),
         problems: problemsOf(line.problems),
+        // M12.3: staff's own breaks are edited; the label also shows Shopify's.
+        priceBreaks: line.ownPriceBreaks
+          ? storedBreaks(line.priceBreaks).map((priceBreak) => ({
+              minimumQuantity: String(priceBreak.minimumQuantity),
+              price: priceBreak.price.toString(),
+            }))
+          : [],
+        breaksLabel: breaksLabel(line.priceBreaks, money),
+        choice: line.choice ?? "", // M12.4: "" = required
+        selected: line.selected,
         // M10.2, empty unless this staff member may see costs (never sent to the browser otherwise).
         unitCost: showCosts ? percentText(line.unitCost) : "",
         cost: showCosts && line.unitCost ? money(line.unitCost) : "",
@@ -202,6 +216,13 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       actorType: event.actorType,
       actor: event.actorType === "STAFF" ? staffName(event.actorId) : null,
     })),
+    // M12.5: the thread with the buyer, oldest first. null author = the buyer.
+    messages: messages.map((message) => ({
+      id: message.id,
+      at: when(message.createdAt),
+      author: message.author === "STAFF" ? (staffName(message.staffUserId) ?? "") : null,
+      body: message.body,
+    })),
     perms: {
       create: can(actor, "quote.create"),
       edit: can(actor, "quote.edit"),
@@ -213,6 +234,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       retry: can(actor, "attention.resolve"),
       setExpiry: can(actor, "quote.edit") && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"].includes(quote.status),
       setPoNumber: can(actor, "quote.edit") && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"].includes(quote.status),
+      message: can(actor, "quote.send") && quote.status === "SENT" && !!quote.draftOrderId, // M12.5
     },
     termsTemplates: termsTemplates?.map((template) => ({ id: template.id, name: template.name })) ?? null,
   };
@@ -227,28 +249,42 @@ const optionalDecimal = (max?: number) =>
     .refine((value) => value === "" || (/^\d{1,10}(\.\d{1,4})?$/.test(value) && (max === undefined || Number(value) <= max)))
     .transform((value) => (value === "" ? null : D(value)));
 
+const requiredDecimal = optionalDecimal().transform((value, ctx) => {
+  if (value !== null) return value;
+  ctx.addIssue({ code: "custom", message: "price required" });
+  return z.NEVER;
+});
+
 const quantitySchema = z.coerce.number().int().min(1).max(100_000);
+// M12.3: staff's own price breaks; none = Shopify's breaks apply.
+const priceBreaksSchema = z
+  .array(z.object({ minimumQuantity: z.coerce.number().int().min(2).max(100_000), price: requiredDecimal }))
+  .max(5)
+  .default([])
+  .refine((breaks) => new Set(breaks.map((priceBreak) => priceBreak.minimumQuantity)).size === breaks.length);
+// M12.4: null = required.
+const choiceSchema = z.enum(CHOICES).nullable().default(null);
 const lineSchema = z.union([
   z.object({
     variantId: gid("ProductVariant"),
     quantity: quantitySchema,
     overridePrice: optionalDecimal(),
     discountPct: optionalDecimal(100),
+    priceBreaks: priceBreaksSchema,
+    choice: choiceSchema,
   }),
   // M9.2: freight, fees, services: a name and a price, no product.
   z.object({
     custom: z.object({
       title: z.string().trim().min(1).max(255),
-      price: optionalDecimal().transform((value, ctx) => {
-        if (value !== null) return value;
-        ctx.addIssue({ code: "custom", message: "price required" });
-        return z.NEVER;
-      }),
+      price: requiredDecimal,
       // M10.2: left out by staff who can't see costs, so the saved cost is kept.
       cost: optionalDecimal().optional(),
     }),
     quantity: quantitySchema,
     discountPct: optionalDecimal(100),
+    priceBreaks: priceBreaksSchema,
+    choice: choiceSchema,
   }),
 ]);
 
@@ -282,6 +318,7 @@ const intentSchema = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("setExpiry"), expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
   z.object({ intent: z.literal("setPoNumber"), poNumber: z.string().max(100) }),
   z.object({ intent: z.literal("setPaymentTerms"), templateId: z.string().max(100), depositPct: z.string().max(3) }),
+  z.object({ intent: z.literal("message"), body: z.string().max(1000) }), // M12.5
 ]);
 
 export const action = async ({ request, params }: ActionFunctionArgs) => {
@@ -291,6 +328,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   return runAction(async () => {
     const input = parseForm(form, intentSchema);
     let duplicated: Awaited<ReturnType<typeof duplicateQuote>> | null = null;
+    let emailError: string | null = null;
     switch (input.intent) {
       case "saveLines":
         await saveDraftLines(actor, id, input.lockVersion, input.lines, input.quoteDiscountPct);
@@ -336,8 +374,11 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       case "setPoNumber":
         await setPoNumber(actor, id, input.poNumber);
         break;
+      case "message":
+        ({ emailError } = await postStaffMessage(actor, id, input.body));
+        break;
     }
-    return { intent: input.intent, duplicated };
+    return { intent: input.intent, duplicated, emailError };
   });
 };
 
@@ -478,6 +519,7 @@ export default function QuoteDetail() {
       )}
       <ShopifySection data={data} onRetry={() => submit("retrySync")} busy={fetcher.state !== "idle"} />
       <VersionsSection versions={data.versions} onPdf={downloadPdf} />
+      {(data.messages.length > 0 || perms.message) && <MessagesSection messages={data.messages} canWrite={perms.message} />}
       <HistorySection history={data.history} />
 
       <s-modal id="cancel-modal" heading={t("quote.cancelModal.heading")}>
@@ -691,7 +733,13 @@ type EditLine = {
   unitCost: string; // M10.2: a custom line's cost as typed; "" = none
   cost: string; // formatted, saved lines only
   marginPct: string; // saved lines only
+  priceBreaks: EditBreak[]; // M12.3: staff's own; [] = Shopify's apply
+  breaksLabel: string; // the breaks in effect, as saved
+  choice: string; // M12.4: "" = required, OPTIONAL or a group letter
+  selected: boolean; // in the draft order (as saved)
 };
+type EditBreak = { minimumQuantity: string; price: string };
+const REQUIRED = "REQUIRED"; // M12.4: the line type select's value for "" (required)
 
 const quantityError = (value: string) => !/^\d+$/.test(value) || +value < 1 || +value > 100_000;
 const decimalError = (value: string, max?: number) => {
@@ -744,12 +792,44 @@ function LinesSection({
   // With unsaved edits we keep them, so the next save fails with changedByOther instead of losing them.
   if (lockVersion !== baseLock && !dirty && !conflict) loadLatest();
 
-  const update = (index: number, field: "title" | "quantity" | "overridePrice" | "discountPct" | "unitCost", value: string) => {
+  const update = (
+    index: number,
+    field: "title" | "quantity" | "overridePrice" | "discountPct" | "unitCost" | "choice",
+    value: string,
+  ) => {
     setLines((current) => current.map((line, i) => (i === index ? { ...line, [field]: value } : line)));
     setDirty(true);
   };
   const remove = (index: number) => {
     setLines((current) => current.filter((_, i) => i !== index));
+    setDirty(true);
+  };
+  // M12.3: one modal edits the price breaks of the line at breaksIndex.
+  const [breaksIndex, setBreaksIndex] = useState<number | null>(null);
+  const [draftBreaks, setDraftBreaks] = useState<EditBreak[]>([]);
+  const openBreaks = (index: number) => {
+    setBreaksIndex(index);
+    const own = lines[index].priceBreaks;
+    setDraftBreaks(own.length ? own : [{ minimumQuantity: "", price: "" }]);
+  };
+  const filledBreaks = draftBreaks.filter((row) => row.minimumQuantity.trim() !== "" || row.price.trim() !== "");
+  const breakQuantityError = (row: EditBreak) =>
+    !/^\d+$/.test(row.minimumQuantity) ||
+    +row.minimumQuantity < 2 ||
+    +row.minimumQuantity > 100_000 ||
+    filledBreaks.filter((other) => other.minimumQuantity === row.minimumQuantity).length > 1;
+  const breakPriceError = (row: EditBreak) => row.price.trim() === "" || decimalError(row.price);
+  const breaksInvalid = filledBreaks.some((row) => breakQuantityError(row) || breakPriceError(row));
+  const applyBreaks = () => {
+    if (breaksIndex === null) return;
+    const rows = [...filledBreaks].sort((a, b) => +a.minimumQuantity - +b.minimumQuantity);
+    setLines((current) =>
+      current.map((line, i) =>
+        i === breaksIndex
+          ? { ...line, priceBreaks: rows, breaksLabel: rows.map((row) => `${row.minimumQuantity}+ ${row.price}`).join(" · ") }
+          : line,
+      ),
+    );
     setDirty(true);
   };
   const addProducts = async () => {
@@ -789,6 +869,10 @@ function LinesSection({
           unitCost: "",
           cost: "",
           marginPct: "",
+          priceBreaks: [],
+          breaksLabel: "",
+          choice: "",
+          selected: true,
         })),
     ]);
     setDirty(true);
@@ -811,6 +895,10 @@ function LinesSection({
         unitCost: "",
         cost: "",
         marginPct: "",
+        priceBreaks: [],
+        breaksLabel: "",
+        choice: "",
+        selected: true,
       },
     ]);
     setDirty(true);
@@ -839,8 +927,17 @@ function LinesSection({
                   custom: { title: line.title, price: line.overridePrice, ...(costs.show ? { cost: line.unitCost } : {}) },
                   quantity: line.quantity,
                   discountPct: line.discountPct,
+                  priceBreaks: line.priceBreaks,
+                  choice: line.choice || null,
                 }
-              : { variantId: line.variantId, quantity: line.quantity, overridePrice: line.overridePrice, discountPct: line.discountPct },
+              : {
+                  variantId: line.variantId,
+                  quantity: line.quantity,
+                  overridePrice: line.overridePrice,
+                  discountPct: line.discountPct,
+                  priceBreaks: line.priceBreaks,
+                  choice: line.choice || null,
+                },
           ),
         ),
       },
@@ -908,6 +1005,36 @@ function LinesSection({
                       )}
                       {line.custom && <s-text color="subdued">{t("quote.lines.customItem")}</s-text>}
                       {line.sku && <s-text color="subdued">{line.sku}</s-text>}
+                      {line.breaksLabel && (
+                        <s-text color="subdued">{t("quote.lines.priceBreaksValue", { breaks: line.breaksLabel })}</s-text>
+                      )}
+                      {editable ? (
+                        <s-select
+                          label={t("quote.lines.lineTypeFor", { product: line.title || t("quote.lines.customItem") })}
+                          labelAccessibilityVisibility="exclusive"
+                          value={line.choice || REQUIRED}
+                          onChange={(event) => update(index, "choice", event.currentTarget.value === REQUIRED ? "" : event.currentTarget.value)}
+                        >
+                          {/* Not value="": an empty option value submits its label (M10.4). */}
+                          <s-option value={REQUIRED} defaultSelected={!line.choice}>
+                            {t("quote.lines.required")}
+                          </s-option>
+                          {CHOICES.map((choice) => (
+                            <s-option key={choice} value={choice} defaultSelected={line.choice === choice}>
+                              {choice === "OPTIONAL" ? t("quote.lines.optional") : t("quote.lines.alternative", { group: choice })}
+                            </s-option>
+                          ))}
+                        </s-select>
+                      ) : (
+                        line.choice && (
+                          <s-stack direction="inline" gap="small-200">
+                            <s-badge>
+                              {line.choice === "OPTIONAL" ? t("quote.lines.optional") : t("quote.lines.alternative", { group: line.choice })}
+                            </s-badge>
+                            {!line.selected && <s-badge tone="neutral">{t("quote.lines.notChosen")}</s-badge>}
+                          </s-stack>
+                        )
+                      )}
                       {line.problems.map((problem) => (
                         <s-text key={problem} tone={BLOCKING.includes(problem) ? "critical" : "caution"}>
                           {t(`problems.${problem}`)}
@@ -1000,6 +1127,14 @@ function LinesSection({
                     <s-table-cell>
                       <s-button
                         variant="tertiary"
+                        icon="price-list"
+                        accessibilityLabel={t("quote.lines.priceBreaksFor", { product: line.title || t("quote.lines.customItem") })}
+                        commandFor="price-breaks-modal"
+                        command="--show"
+                        onClick={() => openBreaks(index)}
+                      ></s-button>
+                      <s-button
+                        variant="tertiary"
                         icon="delete"
                         accessibilityLabel={t("quote.lines.removeFor", { product: line.title || t("quote.lines.customItem") })}
                         onClick={() => remove(index)}
@@ -1010,6 +1145,68 @@ function LinesSection({
               ))}
             </s-table-body>
           </s-table>
+        )}
+        {lines.some((line) => line.choice) && <s-text color="subdued">{t("quote.lines.choicesHelp")}</s-text>}
+        {editable && (
+          <s-modal
+            id="price-breaks-modal"
+            heading={t("quote.breaks.heading", { product: (breaksIndex !== null && lines[breaksIndex]?.title) || t("quote.lines.customItem") })}
+          >
+            <s-stack direction="block" gap="base">
+              <s-paragraph>{t("quote.breaks.help")}</s-paragraph>
+              {draftBreaks.map((row, rowIndex) => {
+                const filled = row.minimumQuantity.trim() !== "" || row.price.trim() !== "";
+                const setRow = (field: keyof EditBreak, value: string) =>
+                  setDraftBreaks((current) => current.map((item, i) => (i === rowIndex ? { ...item, [field]: value } : item)));
+                return (
+                  <s-grid key={rowIndex} gridTemplateColumns="1fr 1fr auto" gap="small-200" alignItems="end">
+                    <s-number-field
+                      label={t("quote.breaks.fromQuantity")}
+                      value={row.minimumQuantity}
+                      min={2}
+                      max={100000}
+                      step={1}
+                      error={filled && breakQuantityError(row) ? t("quote.breaks.quantityError") : undefined}
+                      onInput={(event) => setRow("minimumQuantity", event.currentTarget.value)}
+                    ></s-number-field>
+                    <s-number-field
+                      label={t("quote.breaks.unitPrice")}
+                      value={row.price}
+                      min={0}
+                      step={0.01}
+                      prefix={currency}
+                      error={filled && breakPriceError(row) ? t("quote.lines.priceError") : undefined}
+                      onInput={(event) => setRow("price", event.currentTarget.value)}
+                    ></s-number-field>
+                    <s-button
+                      variant="tertiary"
+                      icon="delete"
+                      accessibilityLabel={t("quote.breaks.remove")}
+                      onClick={() => setDraftBreaks((current) => current.filter((_, i) => i !== rowIndex))}
+                    ></s-button>
+                  </s-grid>
+                );
+              })}
+              {draftBreaks.length < 5 && (
+                <s-button onClick={() => setDraftBreaks((current) => [...current, { minimumQuantity: "", price: "" }])}>
+                  {t("quote.breaks.add")}
+                </s-button>
+              )}
+            </s-stack>
+            <s-button
+              slot="primary-action"
+              variant="primary"
+              disabled={breaksInvalid}
+              commandFor="price-breaks-modal"
+              command="--hide"
+              onClick={applyBreaks}
+            >
+              {t("quote.breaks.done")}
+            </s-button>
+            <s-button slot="secondary-actions" commandFor="price-breaks-modal" command="--hide">
+              {t("quote.breaks.cancel")}
+            </s-button>
+          </s-modal>
         )}
 
         <s-grid gridTemplateColumns="1fr 1fr" gap="base">
@@ -1239,6 +1436,64 @@ const changedFields = (change: VersionChange, t: (key: string, values: Record<st
   if (parts.length === 0) parts.push(t("quote.versions.lineTotal", { before: before.lineTotal, after: after.lineTotal }));
   return parts.join(", ");
 };
+
+// M12.5: the thread with the buyer. Staff write while the quote is SENT; Shopify's invoice email tells the buyer.
+function MessagesSection({ messages, canWrite }: { messages: LoaderData["messages"]; canWrite: boolean }) {
+  const { t } = useTranslation();
+  const fetcher = useFetcher<typeof action>();
+  const [body, setBody] = useState("");
+  const result = fetcher.state === "idle" ? fetcher.data : undefined;
+  const sent = result?.ok === true && result.data.intent === "message";
+  useEffect(() => {
+    if (sent) setBody("");
+  }, [sent]);
+  return (
+    <s-section heading={t("quote.messages.title")}>
+      <s-stack direction="block" gap="base">
+        {messages.length === 0 ? (
+          <s-paragraph color="subdued">{t("quote.messages.empty")}</s-paragraph>
+        ) : (
+          messages.map((message) => (
+            <s-box key={message.id} padding="small-200" borderWidth="base" borderRadius="base">
+              <s-stack direction="block" gap="small-300">
+                <s-text color="subdued">
+                  {t("quote.messages.meta", { who: message.author ?? t("quote.messages.buyer"), at: message.at })}
+                </s-text>
+                {/* One paragraph per line: the web component collapses line breaks. */}
+                {message.body.split("\n").map((line, index) => (
+                  <s-paragraph key={index}>{line}</s-paragraph>
+                ))}
+              </s-stack>
+            </s-box>
+          ))
+        )}
+        {canWrite && (
+          <fetcher.Form method="post">
+            <input type="hidden" name="intent" value="message" />
+            <s-stack direction="block" gap="base">
+              <s-text-area
+                label={t("quote.messages.label")}
+                details={t("quote.messages.help")}
+                name="body"
+                value={body}
+                maxLength={1000}
+                rows={3}
+                onInput={(event) => setBody(event.currentTarget.value)}
+              ></s-text-area>
+              <ErrorBanner result={result} />
+              {sent && result.data.emailError && (
+                <s-banner tone="warning">{t("quote.messages.emailFailed", { error: result.data.emailError })}</s-banner>
+              )}
+              <s-button type="submit" variant="primary" disabled={!body.trim()} {...(fetcher.state !== "idle" ? { loading: true } : {})}>
+                {t("quote.messages.send")}
+              </s-button>
+            </s-stack>
+          </fetcher.Form>
+        )}
+      </s-stack>
+    </s-section>
+  );
+}
 
 function HistorySection({ history }: { history: LoaderData["history"] }) {
   const { t } = useTranslation();

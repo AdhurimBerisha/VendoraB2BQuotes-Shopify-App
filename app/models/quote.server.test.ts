@@ -202,6 +202,79 @@ test("lines are priced from Shopify: price break, title, problems", async () => 
     ["Product 4", "5.00", "35.00", ["QTY_NOT_INCREMENT", "OUT_OF_STOCK"]],
     ["Product 5", "7.00", "7.00", ["PRODUCT_NOT_ACTIVE", "CURRENCY_MISMATCH"]],
   ]);
+  // M12.3: Shopify's breaks are stored with the line, so the quoted unit price can be shown and sent.
+  expect(lines[0].priceBreaks).toEqual([
+    { minimumQuantity: 10, price: "45" },
+    { minimumQuantity: 20, price: "40" },
+  ]);
+  expect(lines[0].ownPriceBreaks).toBe(false);
+  expect(lines[1].priceBreaks).toBeNull();
+});
+
+test("M12.3: own price breaks replace Shopify's; an override drops Shopify's", async () => {
+  const priced = fakeShopify({
+    variants: {
+      "gid://shopify/ProductVariant/3": { price: "50.00", priceBreaks: [{ minimumQuantity: 10, price: "45.00" }] },
+    },
+  });
+  const { id } = await createQuote(staff(SHOP, priced.admin), { locationId: "gid://shopify/CompanyLocation/1" });
+
+  await saveDraftLines(
+    staff(SHOP, priced.admin),
+    id,
+    0,
+    [{ ...line(3, 25), priceBreaks: [{ minimumQuantity: 20, price: D("38") }, { minimumQuantity: 5, price: D("44") }] }],
+    null,
+  );
+  let [saved] = (await getQuote(SHOP, id)).currentVersion!.lines;
+  expect(saved.lineTotal.toFixed(2)).toBe("950.00"); // 25 × 38
+  expect(saved.priceBreaks).toEqual([
+    { minimumQuantity: 5, price: "44" },
+    { minimumQuantity: 20, price: "38" },
+  ]);
+  expect(saved.ownPriceBreaks).toBe(true);
+
+  await saveDraftLines(staff(SHOP, priced.admin), id, 1, [{ ...line(3, 25), overridePrice: D("48") }], null);
+  [saved] = (await getQuote(SHOP, id)).currentVersion!.lines;
+  expect(saved.lineTotal.toFixed(2)).toBe("1200.00"); // 25 × 48, Shopify's 45 break not applied
+  expect(saved.priceBreaks).toBeNull();
+});
+
+test("M12.4: line types are stored, the default choice is selected, totals count only chosen lines", async () => {
+  const { id } = await createQuote(actor(), { locationId: "gid://shopify/CompanyLocation/1" });
+
+  await saveDraftLines(
+    actor(),
+    id,
+    0,
+    [
+      line(1, 3), // required: 30.00
+      { ...line(2, 1), choice: "OPTIONAL" }, // 25.50, out until the buyer picks it
+      { custom: { title: "Standard freight", price: D("5") }, quantity: 1, choice: "A" }, // first of A: in
+      { custom: { title: "Express freight", price: D("15") }, quantity: 1, choice: "A" },
+    ],
+    null,
+  );
+
+  const version = (await getQuote(SHOP, id)).currentVersion!;
+  expect(version.lines.map((l) => [l.choice, l.selected])).toEqual([
+    [null, true],
+    ["OPTIONAL", false],
+    ["A", true],
+    ["A", false],
+  ]);
+  expect(version.total.toFixed(2)).toBe("35.00"); // 30.00 + 5.00
+  expect(version.listTotal.toFixed(2)).toBe("35.00");
+});
+
+test("M12.4: a group of one line, or only optional lines, is refused", async () => {
+  const { id } = await createQuote(actor(), { locationId: "gid://shopify/CompanyLocation/1" });
+  await expect(saveDraftLines(actor(), id, 0, [line(1, 1), { ...line(2, 1), choice: "B" }], null)).rejects.toMatchObject({
+    key: "quote.errors.groupTooSmall",
+  });
+  await expect(saveDraftLines(actor(), id, 0, [{ ...line(1, 1), choice: "OPTIONAL" }], null)).rejects.toMatchObject({
+    key: "quote.errors.allOptional",
+  });
 });
 
 test("a deleted variant is rejected and nothing is saved", async () => {

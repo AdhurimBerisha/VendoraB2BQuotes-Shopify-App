@@ -33,6 +33,8 @@ type CustomerQuote = {
   pdfUrl: string | null;
   poNumber: string | null;
   paymentTerms: { name: string; depositPct: number | null } | null;
+  shopName?: string; // M12.5; missing from a backend deployed before it
+  messages?: { fromBuyer: boolean; body: string; at: string }[];
 };
 type QuoteAction = "decline" | "changes";
 // M12.1: same codes as DECLINE_REASONS in app/models/quote.ts.
@@ -136,6 +138,57 @@ const DeclineModal = (props: { id: string; onSubmit: (reason: DeclineReason, mes
   );
 };
 
+// M12.5: the thread with the seller; the buyer writes while the quote is SENT.
+const MessagesModal = (props: { id: string; quote: CustomerQuote; onSend: (message: string) => void }) => {
+  const { translate: t, formatDate } = shopify.i18n;
+  const [message, setMessage] = useState("");
+  const messages = props.quote.messages ?? [];
+  const open = props.quote.status === "SENT";
+  return (
+    <s-modal id={props.id} heading={t("messagesTitle", { label: props.quote.label })}>
+      <s-stack direction="block" gap="base">
+        {messages.length === 0 && <s-paragraph>{t("noMessages")}</s-paragraph>}
+        {messages.map((item, index) => (
+          <s-stack key={index} direction="block" gap="small-300">
+            <s-text type="small" color="subdued">
+              {item.fromBuyer ? t("you") : (props.quote.shopName ?? "")} ·{" "}
+              {formatDate(new Date(item.at), { timeZone: props.quote.timeZone })}
+            </s-text>
+            {item.body.split("\n").map((line, lineIndex) => (
+              <s-paragraph key={lineIndex}>{line}</s-paragraph>
+            ))}
+          </s-stack>
+        ))}
+        {open && (
+          <s-text-area
+            label={t("yourMessage")}
+            name="message"
+            rows={3}
+            maxLength={1000}
+            value={message}
+            onInput={(event: Event) => setMessage((event.currentTarget as HTMLInputElement).value)}
+          ></s-text-area>
+        )}
+      </s-stack>
+      {open && (
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          disabled={!message.trim()}
+          commandFor={props.id}
+          command="--hide"
+          onClick={() => {
+            props.onSend(message.trim());
+            setMessage("");
+          }}
+        >
+          {t("send")}
+        </s-button>
+      )}
+    </s-modal>
+  );
+};
+
 // M9.3: the buyer's PO number, saved before they accept (it goes on the Shopify order).
 const PoNumberField = (props: { quoteId: string; poNumber: string | null; onSaved: () => void }) => {
   const { translate: t } = shopify.i18n;
@@ -176,6 +229,7 @@ const QuoteCard = (props: {
   quote: CustomerQuote;
   onAction: (action: QuoteAction, message: string, reason?: DeclineReason) => void;
   onAgain: (message: string) => void;
+  onMessage: (message: string) => void;
   onSaved: () => void;
 }) => {
   const { translate: t, formatCurrency, formatDate } = shopify.i18n;
@@ -219,6 +273,11 @@ const QuoteCard = (props: {
               {t("downloadPdf")}
             </s-button>
           )}
+          {quote.messages && (sent || quote.messages.length > 0) && (
+            <s-button slot="secondary-actions" variant="secondary" commandFor={`messages-${quote.id}`} command="--show">
+              {t("messages", { count: quote.messages.length })}
+            </s-button>
+          )}
           {sent && (
             <s-button slot="secondary-actions" variant="secondary" commandFor={`changes-${quote.id}`} command="--show">
               {t("requestChanges")}
@@ -231,6 +290,7 @@ const QuoteCard = (props: {
           )}
         </s-button-group>
       </s-stack>
+      {quote.messages && <MessagesModal id={`messages-${quote.id}`} quote={quote} onSend={props.onMessage} />}
       {sent && (
         <>
           <ReasonModal
@@ -321,6 +381,18 @@ const QuotesPage = () => {
     }
   };
 
+  // M12.5: the page reloads so the thread shows the new message.
+  const message = async (id: string, text: string) => {
+    try {
+      await api(`/api/customer/quotes/${id}`, { method: "POST", body: JSON.stringify({ action: "message", message: text }) });
+      shopify.toast.show(t("messageSent"));
+    } catch (error) {
+      console.error("Vendora message failed", error);
+      shopify.toast.show(t(String(error).includes("429") ? "messageLimited" : "actionError"));
+    }
+    await load();
+  };
+
   const section = (view: View) => {
     const page = pages[view];
     if (!page || page.quotes.length === 0) return null;
@@ -333,6 +405,7 @@ const QuotesPage = () => {
               quote={quote}
               onAction={(action, message, reason) => act(quote.id, action, message, reason)}
               onAgain={(message) => again(quote.id, message)}
+              onMessage={(text) => message(quote.id, text)}
               onSaved={load}
             />
           ))}

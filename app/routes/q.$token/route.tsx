@@ -1,10 +1,13 @@
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs, MetaFunction } from "react-router";
+import { useState } from "react";
 import { data, isRouteErrorResponse, redirect, useLoaderData, useRouteError } from "react-router";
 import { UserError } from "../../lib/errors";
 import { localDateString } from "../../lib/dates";
 import { createI18n } from "../../lib/i18n";
-import { formatMoney } from "../../lib/money";
-import { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, recordView } from "../../models/public-quote.server";
+import { D, formatMoney } from "../../lib/money";
+import { breaksLabel, chosenTotal, quotedUnitPrice } from "../../models/pricing";
+import { listMessages } from "../../models/messages.server";
+import { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, postPublicMessage, recordView } from "../../models/public-quote.server";
 import styles from "./styles.module.css";
 
 // ponytail: English only until a second language exists; then the contact's locale.
@@ -20,6 +23,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   }
 
   await recordView(quote, version.versionNumber, "page");
+  const messages = await listMessages(shop.id, quote.id);
+  const sent = new URL(request.url).searchParams.get("message"); // M12.5: set by the message form's redirect
   const money = (value: Parameters<typeof formatMoney>[0]) => formatMoney(value, quote.currencyCode, LOCALE);
   // Customer-visible data only: no internal notes, rep ids or attention items.
   return data(
@@ -31,20 +36,38 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         expiresAt: quote.expiresAt ? localDateString(quote.expiresAt, shop.timezone) : null,
         lines: version.lines.map((line) => ({
           id: line.id,
+          choice: line.choice, // M12.4: null = required, OPTIONAL or a group letter
+          selected: line.selected,
+          lineTotalValue: line.lineTotal.toString(), // for the live total of the buyer's choice
           title: line.titleSnapshot,
           sku: line.sku ?? "",
           quantity: line.quantity,
-          unitPrice: money(line.overridePrice ?? line.catalogPrice),
+          unitPrice: money(quotedUnitPrice(line)),
+          priceBreaks: breaksLabel(line.priceBreaks, money), // M12.3
           discount: line.discountPct && !line.discountPct.isZero() ? `${line.discountPct.toString()} %` : "",
           lineTotal: money(line.lineTotal),
         })),
         total: money(version.total),
+        quoteDiscountPct: version.quoteDiscountPct?.toString() ?? null,
+        currency: quote.currencyCode,
+        // M12.4: the buyer's choice couldn't be saved or sent to Shopify.
+        choiceFailed: new URL(request.url).searchParams.get("choice") === "failed",
         note: version.note,
         pdfUrl: `/q/${token}/pdf`,
         // Shopify's checkout link, only while the quote is waiting for the buyer.
         invoiceUrl: quote.status === "SENT" ? quote.invoiceUrl : null,
         poNumber: quote.poNumber ?? "",
         paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null, // M10.4
+        // M12.5: the thread; the buyer sees "You" or the shop's name, never a rep's.
+        shopName: shop.name ?? shop.id,
+        messages: messages.map((message) => ({
+          id: message.id,
+          fromBuyer: message.author === "BUYER",
+          at: localDateString(message.createdAt, shop.timezone),
+          body: message.body,
+        })),
+        canMessage: quote.status === "SENT",
+        messageStatus: sent === "sent" || sent === "limited" || sent === "closed" ? sent : null,
       },
     },
     { headers: PUBLIC_HEADERS },
@@ -54,9 +77,22 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 // M9.3: the accept form posts the PO number here, then the buyer goes on to Shopify's checkout.
 export const action = async ({ request, params }: ActionFunctionArgs) => {
   const form = await request.formData();
+  const token = params.token ?? "";
+  if (form.get("intent") === "message") {
+    try {
+      const status = await postPublicMessage(request, token, String(form.get("body") ?? ""));
+      return redirect(`/q/${token}?message=${status}#messages`, { headers: PUBLIC_HEADERS });
+    } catch (error) {
+      if (error instanceof UserError) throw new Response("Bad request", { status: 400, headers: PUBLIC_HEADERS });
+      throw error;
+    }
+  }
   const poNumber = String(form.get("poNumber") ?? "");
+  // M12.4: ticked optional lines and one pick per alternative group, all as line ids.
+  const groupKeys = [...new Set([...form.keys()].filter((key) => key.startsWith("group-")))];
+  const picked = [...form.getAll("optional"), ...groupKeys.map((key) => form.get(key))].map(String);
   try {
-    const to = await acceptPublicQuote(request, params.token ?? "", poNumber);
+    const to = await acceptPublicQuote(request, token, poNumber, picked);
     return redirect(to, { headers: PUBLIC_HEADERS });
   } catch (error) {
     // Too long (the field has maxLength) or the quote just closed: nothing useful to show but an error.
@@ -87,6 +123,37 @@ export const meta: MetaFunction = () => [{ name: "robots", content: "noindex" }]
 export default function PublicQuote() {
   const { superseded, label, version, quote } = useLoaderData<typeof loader>();
   const { t } = createI18n(LOCALE);
+  type Line = NonNullable<typeof quote>["lines"][number];
+
+  // M12.4: the buyer's optional / alternative picks (line ids), while the quote waits for them.
+  const lines = quote?.lines ?? [];
+  const choosing = !!quote?.invoiceUrl && lines.some((line) => line.choice !== null);
+  const [picks, setPicks] = useState(() => new Set(lines.filter((line) => line.choice !== null && line.selected).map((line) => line.id)));
+  const isChosen = (line: Line) => (choosing ? line.choice === null || picks.has(line.id) : line.selected);
+  const toggle = (line: Line) =>
+    setPicks((current) => {
+      const next = new Set(current);
+      if (line.choice === "OPTIONAL") {
+        if (next.has(line.id)) next.delete(line.id);
+        else next.add(line.id);
+      } else {
+        for (const other of lines) if (other.choice === line.choice) next.delete(other.id);
+        next.add(line.id);
+      }
+      return next;
+    });
+  const total =
+    quote && choosing
+      ? formatMoney(
+          chosenTotal(
+            lines.filter(isChosen).map((line) => D(line.lineTotalValue)),
+            quote.quoteDiscountPct ? D(quote.quoteDiscountPct) : null,
+            quote.currency,
+          ),
+          quote.currency,
+          LOCALE,
+        )
+      : quote?.total;
 
   return (
     <div className={styles.page} lang={LOCALE}>
@@ -108,9 +175,11 @@ export default function PublicQuote() {
               </p>
             )}
             {/* Also above the table: on a phone the table scrolls sideways and hides the total column. */}
-            <p className={styles.summaryTotal}>
-              {t("publicQuote.total")}: {quote.total}
+            {quote.choiceFailed && <p role="alert">{t("publicQuote.errors.choiceFailed")}</p>}
+            <p className={styles.summaryTotal} aria-live="polite">
+              {t("publicQuote.total")}: {total}
             </p>
+            {choosing && <p>{t("publicQuote.choiceHelp")}</p>}
             <div className={styles.tableWrap}>
               <table className={styles.table}>
                 <caption>{t("publicQuote.linesCaption")}</caption>
@@ -126,9 +195,34 @@ export default function PublicQuote() {
                 </thead>
                 <tbody>
                   {quote.lines.map((line) => (
-                    <tr key={line.id}>
+                    <tr key={line.id} className={isChosen(line) ? undefined : styles.unchosen}>
                       <td>{line.sku}</td>
-                      <td>{line.title}</td>
+                      <td>
+                        {choosing && line.choice !== null ? (
+                          <label className={styles.choice}>
+                            <input
+                              type={line.choice === "OPTIONAL" ? "checkbox" : "radio"}
+                              form="accept-form"
+                              name={line.choice === "OPTIONAL" ? "optional" : `group-${line.choice}`}
+                              value={line.id}
+                              checked={isChosen(line)}
+                              onChange={() => toggle(line)}
+                            />
+                            {line.title}
+                          </label>
+                        ) : (
+                          line.title
+                        )}
+                        {line.choice !== null && (
+                          <span className={styles.breaks}>
+                            {line.choice === "OPTIONAL" ? t("publicQuote.optional") : t("publicQuote.option", { group: line.choice })}
+                            {!isChosen(line) && ` · ${t("publicQuote.notChosen")}`}
+                          </span>
+                        )}
+                        {line.priceBreaks && (
+                          <span className={styles.breaks}>{t("publicQuote.priceBreaks", { breaks: line.priceBreaks })}</span>
+                        )}
+                      </td>
                       <td className={styles.num}>{line.quantity}</td>
                       <td className={styles.num}>{line.unitPrice}</td>
                       <td className={styles.num}>{line.discount}</td>
@@ -139,7 +233,7 @@ export default function PublicQuote() {
                 <tfoot>
                   <tr>
                     <th scope="row" colSpan={5}>{t("publicQuote.total")}</th>
-                    <td className={styles.num}>{quote.total}</td>
+                    <td className={styles.num}>{total}</td>
                   </tr>
                 </tfoot>
               </table>
@@ -156,13 +250,44 @@ export default function PublicQuote() {
               </a>
             </p>
             {quote.invoiceUrl && (
-              <form method="post" className={styles.accept}>
+              <form id="accept-form" method="post" className={styles.accept}>
                 <label htmlFor="po-number">{t("publicQuote.poNumber")}</label>
                 <input id="po-number" name="poNumber" maxLength={100} defaultValue={quote.poNumber} autoComplete="off" />
                 <button className={styles.primary} type="submit">
                   {t("publicQuote.accept")}
                 </button>
               </form>
+            )}
+            {/* M12.5: the thread; hidden on a closed quote without one. */}
+            {(quote.canMessage || quote.messages.length > 0 || quote.messageStatus) && (
+              <section id="messages" aria-labelledby="messages-heading" className={styles.messages}>
+                <h2 id="messages-heading">{t("publicQuote.messages.title")}</h2>
+                {quote.messageStatus && (
+                  <p role={quote.messageStatus === "sent" ? "status" : "alert"}>{t(`publicQuote.messages.${quote.messageStatus}`)}</p>
+                )}
+                {quote.messages.length === 0 ? (
+                  <p className={styles.muted}>{t("publicQuote.messages.empty")}</p>
+                ) : (
+                  <ol className={styles.thread}>
+                    {quote.messages.map((message) => (
+                      <li key={message.id}>
+                        <span className={styles.muted}>
+                          {message.fromBuyer ? t("publicQuote.messages.you") : quote.shopName} · {message.at}
+                        </span>
+                        <p className={styles.messageBody}>{message.body}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {quote.canMessage && (
+                  <form method="post" className={styles.messageForm}>
+                    <input type="hidden" name="intent" value="message" />
+                    <label htmlFor="message-body">{t("publicQuote.messages.label")}</label>
+                    <textarea id="message-body" name="body" rows={3} maxLength={1000} required />
+                    <button type="submit">{t("publicQuote.messages.send")}</button>
+                  </form>
+                )}
+              </section>
             )}
           </>
         )}

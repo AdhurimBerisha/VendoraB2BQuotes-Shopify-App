@@ -67,6 +67,13 @@
   white-space: nowrap;
 }
 
+/* M12.3: "Price breaks: 10+ $9.00 · 50+ $8.50" under the product. */
+.breaks {
+  display: block;
+  font-size: 0.875em;
+  color: var(--muted);
+}
+
 .note {
   white-space: pre-line;
   color: var(--muted);
@@ -130,6 +137,83 @@
 
 .accept input:focus-visible,
 .accept .primary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* M12.4: optional / alternative lines the buyer hasn't picked. */
+.unchosen {
+  color: var(--muted);
+}
+
+.choice {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  cursor: pointer;
+}
+
+.choice input {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--accent);
+}
+
+/* M12.5: the message thread, under the accept form. */
+.messages {
+  margin-top: 2.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 0.875em;
+}
+
+.thread {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1.5rem;
+}
+
+.thread li {
+  border-bottom: 1px solid var(--line);
+  padding: 0.75rem 0;
+}
+
+.messageBody {
+  white-space: pre-line;
+  margin: 0.25rem 0 0;
+}
+
+.messageForm {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.messageForm textarea {
+  font: inherit;
+  width: 100%;
+  max-width: 40rem;
+  padding: 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: 0.375rem;
+}
+
+.messageForm button {
+  font: inherit;
+  cursor: pointer;
+  background: var(--bg);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  padding: 0.5rem 1rem;
+  border-radius: 0.375rem;
+}
+
+.messageForm textarea:focus-visible,
+.messageForm button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

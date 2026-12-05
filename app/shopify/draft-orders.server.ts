@@ -6,6 +6,7 @@ import type {
   DraftOrderAppliedDiscountType,
   DraftOrderInput as AdminDraftOrderInput,
 } from "../types/admin.types";
+import { quotedUnitPrice } from "../models/pricing";
 import { call, throwOnUserErrors } from "./client.server";
 
 const quoteTag = (quoteId: string) => `vendora-quote-${quoteId}`;
@@ -88,6 +89,8 @@ type DraftInputSource = {
       catalogPrice: Money;
       overridePrice: Money | null;
       discountPct: Money | null;
+      priceBreaks?: unknown; // M12.3
+      selected?: boolean; // M12.4: false = optional or alternative line the buyer didn't take
     }[];
   };
   location: { shippingAddress?: CompanyAddress; billingAddress?: CompanyAddress };
@@ -96,8 +99,8 @@ type DraftInputSource = {
   now?: Date;
 };
 
-// The DraftOrderInput for one quote version. Every line carries the quote's unit price (catalog
-// price incl. price breaks as priced when saved, or the override), plus the discounts.
+// The DraftOrderInput for one quote version. Every line carries the quote's unit price for its
+// quantity (reached price break, override or catalog price, as saved), plus the discounts.
 const draftOrderInput = ({ quote, version, location, shop, paymentTermsType = null, now = new Date() }: DraftInputSource) => {
   const label = `${shop.quotePrefix}${quote.number}`;
   const percent = (value: Money, title: string) => ({
@@ -114,11 +117,11 @@ const draftOrderInput = ({ quote, version, location, shop, paymentTermsType = nu
         companyContactId: quote.companyContactId,
       },
     },
-    lineItems: version.lines.map((line) => {
+    lineItems: version.lines.filter((line) => line.selected !== false).map((line) => {
       // Always the quote's unit price: Shopify's live price can drift after approval (exchange rates,
       // catalog edits), and the customer must pay what was approved.
       const unitPrice = {
-        amount: toShopifyAmount(line.overridePrice ?? line.catalogPrice, quote.currencyCode),
+        amount: toShopifyAmount(quotedUnitPrice(line), quote.currencyCode),
         currencyCode: quote.currencyCode as CurrencyCode,
       };
       const discount = line.discountPct &&

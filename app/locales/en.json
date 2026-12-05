@@ -255,7 +255,27 @@
         "body": "Your changes are not saved. Reload to see the latest lines (your changes are discarded), or save yours over theirs.",
         "reload": "Reload latest",
         "overwrite": "Save mine anyway"
-      }
+      },
+      "priceBreaksFor": "Price breaks for {{product}}",
+      "priceBreaksValue": "Price breaks: {{breaks}}",
+      "lineType": "Line type",
+      "lineTypeFor": "Line type for {{product}}",
+      "required": "Required",
+      "optional": "Optional",
+      "alternative": "Alternative {{group}}",
+      "notChosen": "Not chosen",
+      "choicesHelp": "Totals count the required lines and the first line of each alternative group. Optional lines aren't included until the buyer picks them. The buyer chooses on the quote page before accepting."
+    },
+    "breaks": {
+      "heading": "Price breaks: {{product}}",
+      "help": "A lower unit price from a quantity on. The buyer sees every break on the quote; the price for the quoted quantity goes on the draft order. A reached break replaces Your price. Leave empty to use the catalog's price breaks from Shopify.",
+      "fromQuantity": "From quantity",
+      "unitPrice": "Unit price",
+      "quantityError": "Whole number from 2 to 100,000, once per line",
+      "add": "Add break",
+      "remove": "Remove break",
+      "done": "Done",
+      "cancel": "Cancel"
     },
     "totals": {
       "list": "Catalog total: {{amount}}",
@@ -306,6 +326,21 @@
       "discount": "discount {{before}} % → {{after}} %",
       "lineTotal": "line total {{before}} → {{after}}"
     },
+    "messages": {
+      "title": "Messages",
+      "empty": "No messages yet.",
+      "buyer": "Buyer",
+      "meta": "{{who}} · {{at}}",
+      "label": "Message to the buyer",
+      "help": "The buyer gets it in an email from your store, with a link to reply.",
+      "send": "Send to buyer",
+      "emailFailed": "Message saved, but the email to the buyer failed: {{error}}",
+      "invalid": "Write a message of up to 1000 characters.",
+      "closed": "Messages can be written while the quote is sent and waiting for the buyer.",
+      "rateLimited": "Too many messages. Wait a while, then try again.",
+      "emailSubject": "Message about quote {{label}}",
+      "emailReply": "View the quote and reply"
+    },
     "history": {
       "title": "History",
       "row": "{{at}} · {{who}} · {{what}}",
@@ -339,13 +374,18 @@
       "unknownTerms": "Choose payment terms from the list.",
       "termsCantBeRemoved": "Shopify can't remove payment terms from a draft order that already has them. Choose other terms, for example Due on receipt.",
       "termsLocked": "Payment terms can only be changed while the quote is a draft. Revise it first.",
-      "cantAssign": "Quotes can only be assigned to team members who aren’t viewers."
+      "cantAssign": "Quotes can only be assigned to team members who aren’t viewers.",
+      "groupTooSmall": "Each alternative group needs at least two lines.",
+      "allOptional": "At least one line must not be optional.",
+      "tooManyChoices": "Too many combinations for the buyer (at most 256). Use fewer optional lines or smaller alternative groups."
     }
   },
   "history": {
     "quote": {
       "created": "created the quote",
       "lines_saved": "saved the lines",
+      "lines_chosen": "picked their optional and alternative lines",
+      "message": "wrote a message",
       "submitted": "submitted for approval",
       "approved": "approved",
       "escalated": "approved and passed it to an owner for sign-off",
@@ -621,6 +661,7 @@
     "discounts": "Discounts",
     "totalExclTax": "Total (excl. tax and shipping)",
     "taxNote": "Taxes and shipping are calculated at checkout.",
+    "choicesNote": "The total counts the chosen lines. Optional and alternative lines marked \"not chosen\" are left out.",
     "notes": "Notes",
     "terms": "Terms",
     "page": "Page {{page}} of {{pages}}"
@@ -649,7 +690,8 @@
         "needsAttention": "A quote needs attention (managers)",
         "quoteDeclined": "A buyer declined my quote",
         "changesRequested": "A buyer asked for changes to my quote",
-        "quoteRequested": "A new quote request came in (managers)"
+        "quoteRequested": "A new quote request came in (managers)",
+        "buyerMessage": "A buyer wrote a message on my quote"
       }
     },
     "errors": {
@@ -730,12 +772,14 @@
     "needsAttention": { "subject": "Needs attention: {{quoteLabel}}", "body": "Something on {{quoteLabel}} needs a person to look at it. Open the quote to see what to fix.", "action": "Open quote" },
     "quoteDeclined": { "subject": "Declined: {{quoteLabel}}", "body": "The buyer declined {{quoteLabel}}. Reason: {{declineReason}}.", "action": "Open quote" },
     "changesRequested": { "subject": "Changes requested: {{quoteLabel}}", "body": "The buyer asked for changes to {{quoteLabel}}. Start a new version to answer them. Their message:", "action": "Open quote" },
+    "buyerMessage": { "subject": "New message on {{quoteLabel}}", "body": "The buyer wrote a message on {{quoteLabel}}:", "action": "Open quote" },
     "quoteRequested": { "subject": "New quote request: {{quoteLabel}}", "body": "A buyer asked for a quote from the store. It is now {{quoteLabel}}, a draft quote with no one assigned. Check the prices, then submit it.", "action": "Open quote" }
   },
   "publicQuote": {
     "title": "Quote {{number}} – version {{version}}",
     "skip": "Skip to quote",
     "superseded": "This quote was updated. Check your email for the latest version.",
+    "priceBreaks": "Price breaks: {{breaks}}",
     "validUntil": "Valid until {{date}}",
     "paymentTerms": "Payment terms: {{terms}}",
     "paymentTermsDeposit": "Payment terms: {{terms}} · {{pct}} % deposit at checkout",
@@ -745,7 +789,23 @@
     "downloadPdf": "Download PDF",
     "accept": "Review and accept",
     "poNumber": "Your PO number (optional)",
+    "optional": "Optional",
+    "option": "Option {{group}}",
+    "notChosen": "not chosen",
+    "messages": {
+      "title": "Messages",
+      "empty": "No messages yet. Ask the seller a question here.",
+      "you": "You",
+      "label": "Your message",
+      "send": "Send message",
+      "sent": "Message sent.",
+      "limited": "Too many messages. Wait a while, then try again.",
+      "closed": "This quote isn't open for messages any more."
+    },
+    "choiceHelp": "Tick the optional items you want and pick one item from each option group. The total updates as you choose.",
     "errors": {
+      "choiceFailed": "We couldn't update your order. Try again in a minute.",
+      "badChoice": "Pick one item from each option group.",
       "notFound": "This quote link doesn't work. It may have expired or been mistyped. Ask the seller for a new link.",
       "rateLimited": "Too many requests. Wait a minute, then try again.",
       "failed": "Something went wrong. Try again later."

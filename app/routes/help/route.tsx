@@ -119,7 +119,12 @@ export default function Help() {
               <li>
                 Press <Ui>Add products</Ui>. Each line starts at the company&apos;s catalog price. Change the quantity,
                 or set <Ui>Your price</Ui> or a <Ui>Discount</Ui> % on a line. A quote discount applies to the whole
-                quote.
+                quote. The <Ui>Price breaks</Ui> button on a line adds lower prices for larger quantities (for example
+                10 or more at $9). The buyer sees them on the quote, and the draft order gets the price for the quoted
+                quantity. A line&apos;s <Ui>Line type</Ui> makes it <Ui>Optional</Ui> (the buyer may add it) or puts it in
+                an <Ui>Alternative</Ui> group (the buyer takes one line of the group). The buyer chooses on the quote page
+                before accepting, and the draft order gets only the chosen lines. Approval rules check the buyer&apos;s worst possible
+                choice (highest discount and total, lowest margin).
               </li>
               <li>
                 Press <Ui>Save lines</Ui>. The totals update when you save.
@@ -262,6 +267,12 @@ export default function Help() {
               <li>
                 The draft order follows the quote: a new approved version updates it. Don&apos;t edit it in Shopify. If
                 you do, Vendora asks which version to keep.
+              </li>
+              <li>
+                While a quote is sent, <Ui>Messages</Ui> on the quote page is a thread with the buyer. What you write
+                reaches them in an email from your store (Shopify&apos;s invoice email, with a link to reply); the buyer
+                answers on the quote link or the customer account page, and the rep gets an email. A buyer&apos;s{" "}
+                <Ui>Request changes</Ui> shows in the thread too.
               </li>
               <li>
                 <Ui>Reserve stock while a quote is open</Ui> (in <Ui>Settings → General</Ui>) makes draft orders hold the

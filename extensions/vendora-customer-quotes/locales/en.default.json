@@ -39,6 +39,13 @@
   "againMessage": "Anything to change? (optional)",
   "againSent": "Request sent. We'll get back to you with a new quote ({{label}}).",
   "againLimited": "You've sent several requests in a short time. Try again later.",
+  "messages": "Messages ({{count}})",
+  "messagesTitle": "Messages about {{label}}",
+  "noMessages": "No messages yet.",
+  "you": "You",
+  "yourMessage": "Your message",
+  "messageSent": "Message sent",
+  "messageLimited": "You've sent several messages in a short time. Try again later.",
   "status": {
     "SENT": "Awaiting your response",
     "ORDERED": "Ordered",
