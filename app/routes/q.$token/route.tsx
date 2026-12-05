@@ -6,7 +6,8 @@ import { localDateString } from "../../lib/dates";
 import { createI18n } from "../../lib/i18n";
 import { D, formatMoney } from "../../lib/money";
 import { breaksLabel, chosenTotal, quotedUnitPrice } from "../../models/pricing";
-import { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, recordView } from "../../models/public-quote.server";
+import { listMessages } from "../../models/messages.server";
+import { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, postPublicMessage, recordView } from "../../models/public-quote.server";
 import styles from "./styles.module.css";
 
 // ponytail: English only until a second language exists; then the contact's locale.
@@ -22,6 +23,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   }
 
   await recordView(quote, version.versionNumber, "page");
+  const messages = await listMessages(shop.id, quote.id);
+  const sent = new URL(request.url).searchParams.get("message"); // M12.5: set by the message form's redirect
   const money = (value: Parameters<typeof formatMoney>[0]) => formatMoney(value, quote.currencyCode, LOCALE);
   // Customer-visible data only: no internal notes, rep ids or attention items.
   return data(
@@ -55,6 +58,16 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         invoiceUrl: quote.status === "SENT" ? quote.invoiceUrl : null,
         poNumber: quote.poNumber ?? "",
         paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null, // M10.4
+        // M12.5: the thread; the buyer sees "You" or the shop's name, never a rep's.
+        shopName: shop.name ?? shop.id,
+        messages: messages.map((message) => ({
+          id: message.id,
+          fromBuyer: message.author === "BUYER",
+          at: localDateString(message.createdAt, shop.timezone),
+          body: message.body,
+        })),
+        canMessage: quote.status === "SENT",
+        messageStatus: sent === "sent" || sent === "limited" || sent === "closed" ? sent : null,
       },
     },
     { headers: PUBLIC_HEADERS },
@@ -64,12 +77,22 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 // M9.3: the accept form posts the PO number here, then the buyer goes on to Shopify's checkout.
 export const action = async ({ request, params }: ActionFunctionArgs) => {
   const form = await request.formData();
+  const token = params.token ?? "";
+  if (form.get("intent") === "message") {
+    try {
+      const status = await postPublicMessage(request, token, String(form.get("body") ?? ""));
+      return redirect(`/q/${token}?message=${status}#messages`, { headers: PUBLIC_HEADERS });
+    } catch (error) {
+      if (error instanceof UserError) throw new Response("Bad request", { status: 400, headers: PUBLIC_HEADERS });
+      throw error;
+    }
+  }
   const poNumber = String(form.get("poNumber") ?? "");
   // M12.4: ticked optional lines and one pick per alternative group, all as line ids.
   const groupKeys = [...new Set([...form.keys()].filter((key) => key.startsWith("group-")))];
   const picked = [...form.getAll("optional"), ...groupKeys.map((key) => form.get(key))].map(String);
   try {
-    const to = await acceptPublicQuote(request, params.token ?? "", poNumber, picked);
+    const to = await acceptPublicQuote(request, token, poNumber, picked);
     return redirect(to, { headers: PUBLIC_HEADERS });
   } catch (error) {
     // Too long (the field has maxLength) or the quote just closed: nothing useful to show but an error.
@@ -234,6 +257,37 @@ export default function PublicQuote() {
                   {t("publicQuote.accept")}
                 </button>
               </form>
+            )}
+            {/* M12.5: the thread; hidden on a closed quote without one. */}
+            {(quote.canMessage || quote.messages.length > 0 || quote.messageStatus) && (
+              <section id="messages" aria-labelledby="messages-heading" className={styles.messages}>
+                <h2 id="messages-heading">{t("publicQuote.messages.title")}</h2>
+                {quote.messageStatus && (
+                  <p role={quote.messageStatus === "sent" ? "status" : "alert"}>{t(`publicQuote.messages.${quote.messageStatus}`)}</p>
+                )}
+                {quote.messages.length === 0 ? (
+                  <p className={styles.muted}>{t("publicQuote.messages.empty")}</p>
+                ) : (
+                  <ol className={styles.thread}>
+                    {quote.messages.map((message) => (
+                      <li key={message.id}>
+                        <span className={styles.muted}>
+                          {message.fromBuyer ? t("publicQuote.messages.you") : quote.shopName} · {message.at}
+                        </span>
+                        <p className={styles.messageBody}>{message.body}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {quote.canMessage && (
+                  <form method="post" className={styles.messageForm}>
+                    <input type="hidden" name="intent" value="message" />
+                    <label htmlFor="message-body">{t("publicQuote.messages.label")}</label>
+                    <textarea id="message-body" name="body" rows={3} maxLength={1000} required />
+                    <button type="submit">{t("publicQuote.messages.send")}</button>
+                  </form>
+                )}
+              </section>
             )}
           </>
         )}

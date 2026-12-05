@@ -269,6 +269,12 @@ export default function Help() {
                 you do, Vendora asks which version to keep.
               </li>
               <li>
+                While a quote is sent, <Ui>Messages</Ui> on the quote page is a thread with the buyer. What you write
+                reaches them in an email from your store (Shopify&apos;s invoice email, with a link to reply); the buyer
+                answers on the quote link or the customer account page, and the rep gets an email. A buyer&apos;s{" "}
+                <Ui>Request changes</Ui> shows in the thread too.
+              </li>
+              <li>
                 <Ui>Reserve stock while a quote is open</Ui> (in <Ui>Settings → General</Ui>) makes draft orders hold the
                 items until the quote expires.
               </li>

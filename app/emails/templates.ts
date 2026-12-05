@@ -14,6 +14,7 @@ const EMAIL_TYPES = [
   "quoteDeclined",
   "changesRequested",
   "quoteRequested",
+  "buyerMessage", // M12.5
 ] as const;
 type EmailType = (typeof EMAIL_TYPES)[number];
 

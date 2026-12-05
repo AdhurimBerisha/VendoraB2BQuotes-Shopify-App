@@ -23,6 +23,7 @@ import { can, requirePermission } from "../models/permissions";
 import { BLOCKING, CHOICES, type LineProblem, breaksLabel, marginOf, storedBreaks } from "../models/pricing";
 import { cancelQuote, getQuote, quoteLabel, savePaymentTerms, setExpiry, setPoNumber } from "../models/quote.server";
 import { getShop } from "../models/shop.server";
+import { listMessages, postStaffMessage } from "../models/messages.server";
 import { listStaff } from "../models/staff.server";
 import { requestSync, sendQuote } from "../models/sync.server";
 import { logger } from "../lib/logger.server";
@@ -55,7 +56,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const money = (value: Money) => formatMoney(value, quote.currencyCode, actor.locale);
   const when = (date: Date) => formatDateTime(date, actor.locale, timezone);
 
-  const [versions, events, staff, pendingApproval, location, contact, draft, seesCosts] = await Promise.all([
+  const [versions, events, staff, pendingApproval, location, contact, draft, seesCosts, messages] = await Promise.all([
     db.quoteVersion.findMany({
       where: { quoteId: quote.id },
       include: { lines: { orderBy: { position: "asc" } } },
@@ -71,6 +72,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     quote.draftOrderId ? orNull("draft order", () => getDraftOrderSummary(actor.admin, quote.draftOrderId!)) : null,
     // M10.2: Shopify's "View product costs" decides who sees costs and margins.
     actor.userId === null ? false : orNull("cost access", () => canViewCosts(actor.admin, actor.shop, actor.userId!.toString())),
+    listMessages(actor.shop, quote.id), // M12.5
   ]);
   // Costs are in the shop's currency, so only quotes in that currency have a margin (M10.2).
   const shopCurrency = shop?.currencyCode ?? quote.currencyCode;
@@ -214,6 +216,13 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       actorType: event.actorType,
       actor: event.actorType === "STAFF" ? staffName(event.actorId) : null,
     })),
+    // M12.5: the thread with the buyer, oldest first. null author = the buyer.
+    messages: messages.map((message) => ({
+      id: message.id,
+      at: when(message.createdAt),
+      author: message.author === "STAFF" ? (staffName(message.staffUserId) ?? "") : null,
+      body: message.body,
+    })),
     perms: {
       create: can(actor, "quote.create"),
       edit: can(actor, "quote.edit"),
@@ -225,6 +234,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       retry: can(actor, "attention.resolve"),
       setExpiry: can(actor, "quote.edit") && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"].includes(quote.status),
       setPoNumber: can(actor, "quote.edit") && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"].includes(quote.status),
+      message: can(actor, "quote.send") && quote.status === "SENT" && !!quote.draftOrderId, // M12.5
     },
     termsTemplates: termsTemplates?.map((template) => ({ id: template.id, name: template.name })) ?? null,
   };
@@ -308,6 +318,7 @@ const intentSchema = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("setExpiry"), expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
   z.object({ intent: z.literal("setPoNumber"), poNumber: z.string().max(100) }),
   z.object({ intent: z.literal("setPaymentTerms"), templateId: z.string().max(100), depositPct: z.string().max(3) }),
+  z.object({ intent: z.literal("message"), body: z.string().max(1000) }), // M12.5
 ]);
 
 export const action = async ({ request, params }: ActionFunctionArgs) => {
@@ -317,6 +328,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   return runAction(async () => {
     const input = parseForm(form, intentSchema);
     let duplicated: Awaited<ReturnType<typeof duplicateQuote>> | null = null;
+    let emailError: string | null = null;
     switch (input.intent) {
       case "saveLines":
         await saveDraftLines(actor, id, input.lockVersion, input.lines, input.quoteDiscountPct);
@@ -362,8 +374,11 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       case "setPoNumber":
         await setPoNumber(actor, id, input.poNumber);
         break;
+      case "message":
+        ({ emailError } = await postStaffMessage(actor, id, input.body));
+        break;
     }
-    return { intent: input.intent, duplicated };
+    return { intent: input.intent, duplicated, emailError };
   });
 };
 
@@ -504,6 +519,7 @@ export default function QuoteDetail() {
       )}
       <ShopifySection data={data} onRetry={() => submit("retrySync")} busy={fetcher.state !== "idle"} />
       <VersionsSection versions={data.versions} onPdf={downloadPdf} />
+      {(data.messages.length > 0 || perms.message) && <MessagesSection messages={data.messages} canWrite={perms.message} />}
       <HistorySection history={data.history} />
 
       <s-modal id="cancel-modal" heading={t("quote.cancelModal.heading")}>
@@ -1420,6 +1436,64 @@ const changedFields = (change: VersionChange, t: (key: string, values: Record<st
   if (parts.length === 0) parts.push(t("quote.versions.lineTotal", { before: before.lineTotal, after: after.lineTotal }));
   return parts.join(", ");
 };
+
+// M12.5: the thread with the buyer. Staff write while the quote is SENT; Shopify's invoice email tells the buyer.
+function MessagesSection({ messages, canWrite }: { messages: LoaderData["messages"]; canWrite: boolean }) {
+  const { t } = useTranslation();
+  const fetcher = useFetcher<typeof action>();
+  const [body, setBody] = useState("");
+  const result = fetcher.state === "idle" ? fetcher.data : undefined;
+  const sent = result?.ok === true && result.data.intent === "message";
+  useEffect(() => {
+    if (sent) setBody("");
+  }, [sent]);
+  return (
+    <s-section heading={t("quote.messages.title")}>
+      <s-stack direction="block" gap="base">
+        {messages.length === 0 ? (
+          <s-paragraph color="subdued">{t("quote.messages.empty")}</s-paragraph>
+        ) : (
+          messages.map((message) => (
+            <s-box key={message.id} padding="small-200" borderWidth="base" borderRadius="base">
+              <s-stack direction="block" gap="small-300">
+                <s-text color="subdued">
+                  {t("quote.messages.meta", { who: message.author ?? t("quote.messages.buyer"), at: message.at })}
+                </s-text>
+                {/* One paragraph per line: the web component collapses line breaks. */}
+                {message.body.split("\n").map((line, index) => (
+                  <s-paragraph key={index}>{line}</s-paragraph>
+                ))}
+              </s-stack>
+            </s-box>
+          ))
+        )}
+        {canWrite && (
+          <fetcher.Form method="post">
+            <input type="hidden" name="intent" value="message" />
+            <s-stack direction="block" gap="base">
+              <s-text-area
+                label={t("quote.messages.label")}
+                details={t("quote.messages.help")}
+                name="body"
+                value={body}
+                maxLength={1000}
+                rows={3}
+                onInput={(event) => setBody(event.currentTarget.value)}
+              ></s-text-area>
+              <ErrorBanner result={result} />
+              {sent && result.data.emailError && (
+                <s-banner tone="warning">{t("quote.messages.emailFailed", { error: result.data.emailError })}</s-banner>
+              )}
+              <s-button type="submit" variant="primary" disabled={!body.trim()} {...(fetcher.state !== "idle" ? { loading: true } : {})}>
+                {t("quote.messages.send")}
+              </s-button>
+            </s-stack>
+          </fetcher.Form>
+        )}
+      </s-stack>
+    </s-section>
+  );
+}
 
 function HistorySection({ history }: { history: LoaderData["history"] }) {
   const { t } = useTranslation();

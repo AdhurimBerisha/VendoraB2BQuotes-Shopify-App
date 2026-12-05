@@ -9,6 +9,7 @@ import { verifyQuoteToken } from "../lib/signed-token.server";
 import { unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
 import { audit } from "./audit.server";
+import { postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
 import { buyerSelection, storedPriced, totals } from "./pricing";
 import { savePoNumber } from "./quote.server";
@@ -164,5 +165,20 @@ const acceptPublicQuote = async (request: Request, token: string, poNumber: stri
   return (await chooseLines(found, actor, picked)) ?? `/q/${token}?choice=failed`;
 };
 
-export { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, notFound, recordView };
+// M12.5: a message from the public page. Returns what to tell the buyer after the reload.
+// Too long or empty is a UserError (the form's maxLength and required stop that in a browser).
+const postPublicMessage = async (request: Request, token: string, body: string): Promise<"sent" | "limited" | "closed"> => {
+  const { quote, superseded } = await findPublicQuote(request, token);
+  if (superseded || quote.status !== "SENT") return "closed";
+  const actor: CustomerActor = { type: "CUSTOMER", shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
+  try {
+    await postBuyerMessage(actor, quote, body);
+  } catch (error) {
+    if (error instanceof UserError && error.status === 429) return "limited";
+    throw error;
+  }
+  return "sent";
+};
+
+export { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, notFound, postPublicMessage, recordView };
 export type { ViewSource };

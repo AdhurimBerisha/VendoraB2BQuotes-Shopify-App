@@ -46,6 +46,7 @@ model Quote {
   currentVersionId       String?        @unique
   currentVersion         QuoteVersion?  @relation("CurrentVersion", fields: [currentVersionId], references: [id])
   versions               QuoteVersion[] @relation("QuoteVersions")
+  messages               QuoteMessage[]
   assignedToUserId       BigInt?
   expiresAt              DateTime?
   draftOrderId           String?
@@ -143,6 +144,21 @@ model Approval {
 }
 
 // Append-only history of every change to a quote.
+// M12.5: the thread between staff and the buyer on a quote.
+model QuoteMessage {
+  id          String   @id @default(cuid())
+  shop        String
+  quoteId     String
+  quote       Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  author      String // STAFF | BUYER
+  staffUserId BigInt? // the staff member who wrote it
+  customerId  String? // the buyer's customer gid, for privacy requests
+  body        String
+  createdAt   DateTime @default(now())
+
+  @@index([shop, quoteId, createdAt])
+}
+
 model AuditEvent {
   id        String   @id @default(cuid())
   shop      String

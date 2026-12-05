@@ -9,6 +9,7 @@ import type { CustomerActor } from "./actor";
 import type { DeclineReason } from "./quote";
 import { raise } from "./attention.server";
 import { audit } from "./audit.server";
+import { addMessage, postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
 import { recordView } from "./public-quote.server";
 import { savePoNumber, transition } from "./quote.server";
@@ -33,6 +34,8 @@ type CustomerQuote = {
   pdfUrl: string | null;
   poNumber: string | null; // M9.3
   paymentTerms: { name: string; depositPct: number | null } | null; // M10.4
+  shopName: string; // M12.5: who the staff messages are from
+  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: the last 50, oldest first
 };
 type CustomerAction = "decline" | "changes";
 
@@ -71,6 +74,7 @@ const listCustomerQuotes = async (
           // M12.4: one line with a choice is enough to know the buyer must choose on the quote page.
           select: { total: true, versionNumber: true, lines: { where: { choice: { not: null } }, select: { id: true }, take: 1 } },
         },
+        messages: { select: { author: true, body: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 50 },
       },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       take: take + 1,
@@ -107,6 +111,10 @@ const listCustomerQuotes = async (
       poNumber: quote.poNumber,
       paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
       pdfUrl: linkAlive ? `${link}/pdf` : null,
+      shopName: shopRow.name ?? shop,
+      messages: quote.messages
+        .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() }))
+        .reverse(),
     };
   });
   return { quotes: list, nextCursor };
@@ -143,6 +151,7 @@ const customerAction = async (
       }
     } else {
       await raise(tx, shop, quote.id, { code: "CHANGES_REQUESTED", message: text });
+      await addMessage(tx, actor, quote.id, text, false); // M12.5: the first message of the thread
       await audit(tx, actor, quote.id, "quote.changes_requested", { message: text });
     }
     await notify(
@@ -156,6 +165,13 @@ const customerAction = async (
   logger.info({ shop, quoteId: quote.id, action, reason }, "customer quote action");
 };
 
+// M12.5: a message from the customer account page.
+const customerMessage = async (actor: CustomerActor, companyIds: string[], quoteId: string, body: string) => {
+  const quote = await db.quote.findFirst({ where: { id: quoteId, shop: actor.shop, companyId: { in: companyIds } } });
+  if (!quote) throw new NotFoundError();
+  await postBuyerMessage(actor, quote, body);
+};
+
 // M9.3: the buyer adds their PO number to a sent quote before paying.
 const customerSetPoNumber = async (actor: CustomerActor, companyIds: string[], quoteId: string, poNumber: string) => {
   const quote = await db.quote.findFirst({ where: { id: quoteId, shop: actor.shop, companyId: { in: companyIds } } });
@@ -164,5 +180,5 @@ const customerSetPoNumber = async (actor: CustomerActor, companyIds: string[], q
   await savePoNumber(async () => (await unauthenticated.admin(actor.shop)).admin, actor, quote, poNumber);
 };
 
-export { authenticateCustomer, customerAction, customerSetPoNumber, listCustomerQuotes, shopFromDest };
+export { authenticateCustomer, customerAction, customerMessage, customerSetPoNumber, listCustomerQuotes, shopFromDest };
 export type { CustomerAction, CustomerQuote, CustomerView };
