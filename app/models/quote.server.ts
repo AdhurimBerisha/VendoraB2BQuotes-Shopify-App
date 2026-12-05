@@ -10,6 +10,7 @@ import { getCompanyLocation, searchCompanies } from "../shopify/companies.server
 import { getPaymentTermsTemplates, updateDraftOrder } from "../shopify/draft-orders.server";
 import type { Actor, StaffActor, SystemActor } from "./actor";
 import { parseRules } from "./approval";
+import { attentionItems, withoutItems } from "./attention";
 import { audit } from "./audit.server";
 import { can, requireCancel, requirePermission } from "./permissions";
 import { QUOTE_STATUSES, type QuoteStatus } from "./quote";
@@ -27,6 +28,7 @@ const TRANSITIONS = {
   cancel: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT", "DECLINED", "EXPIRED"],
 } as const satisfies Record<string, readonly QuoteStatus[]>;
 type QuoteAction = keyof typeof TRANSITIONS;
+const CLOSED_STATUSES: QuoteStatus[] = ["ORDERED", "DECLINED", "EXPIRED", "CANCELLED"];
 
 // Atomic status change: succeeds only if the quote is still in an allowed "from" status.
 const transition = async (
@@ -42,6 +44,16 @@ const transition = async (
     data: { status: to, ...extra },
   });
   if (count !== 1) throw new ConflictError("quote.errors.invalidTransition", { action });
+  // A closed quote has no change request left to answer (it used to stay "needs attention" forever).
+  if (CLOSED_STATUSES.includes(to)) {
+    const quote = await tx.quote.findFirstOrThrow({ where: { id: quoteId, shop }, select: { attention: true } });
+    if (attentionItems(quote.attention).some((item) => item.code === "CHANGES_REQUESTED")) {
+      await tx.quote.updateMany({
+        where: { id: quoteId, shop },
+        data: { attention: withoutItems(quote.attention, ["CHANGES_REQUESTED"]) ?? Prisma.DbNull },
+      });
+    }
+  }
 };
 
 // Company, contact and currency come from Shopify, never from the client.

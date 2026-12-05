@@ -172,6 +172,19 @@ test("request changes: stays SENT, needs attention, rep emailed", async () => {
   expect(jobs("send-email")).toContainEqual(expect.objectContaining({ type: "changesRequested", to: "rep@shop.test" }));
 });
 
+test("declining after asking for changes clears the change request; other attention stays", async () => {
+  const quote = await sentQuote();
+  await db.quote.update({
+    where: { id: quote.id },
+    data: { attention: [{ code: "PRICE_MISMATCH", at: "2026-12-01T00:00:00.000Z" }] },
+  });
+  await customerAction(actor, [COMPANY_A], quote.id, "changes", "10 more units please");
+  await customerAction(actor, [COMPANY_A], quote.id, "decline", "", "PRICE");
+
+  const after = await db.quote.findUniqueOrThrow({ where: { id: quote.id } });
+  expect(attentionItems(after.attention).map((item) => item.code)).toEqual(["PRICE_MISMATCH"]);
+});
+
 test("a quote that isn't SENT is a 409; an empty message a 400", async () => {
   const draft = await testQuote(SHOP, { overrides: { status: "DRAFT", assignedToUserId: REP } });
   expect(await statusOf(customerAction(actor, [COMPANY_A], draft.id, "decline", "no", "PRICE"))).toBe(409);

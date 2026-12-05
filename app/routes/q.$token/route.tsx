@@ -231,6 +231,12 @@ export default function PublicQuote() {
                   ))}
                 </tbody>
                 <tfoot>
+                  {quote.quoteDiscountPct && D(quote.quoteDiscountPct).gt(0) && (
+                    <tr>
+                      <th scope="row" colSpan={5}>{t("publicQuote.quoteDiscount")}</th>
+                      <td className={styles.num}>−{quote.quoteDiscountPct} %</td>
+                    </tr>
+                  )}
                   <tr>
                     <th scope="row" colSpan={5}>{t("publicQuote.total")}</th>
                     <td className={styles.num}>{total}</td>
