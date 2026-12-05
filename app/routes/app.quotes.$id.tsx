@@ -15,6 +15,7 @@ import { downloadFrom } from "../lib/download";
 import { D, type Money, formatMoney } from "../lib/money";
 import { gid, parseForm } from "../lib/validation";
 import { getActor } from "../models/actor.server";
+import { mayDecide, parseRules } from "../models/approval";
 import { decide, submitQuote } from "../models/approval.server";
 import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionItems } from "../models/attention";
 import { resolveAttention } from "../models/attention-actions.server";
@@ -173,6 +174,14 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         : null,
     },
     approval: pendingApproval && {
+      // M11.1: "self" = this viewer requested it or approved level 1 while the shop wants another person.
+      decide: mayDecide(pendingApproval, {
+        userId: actor.userId,
+        canApprove: can(actor, "quote.approve"),
+        canApproveOwner: can(actor, "quote.approve.owner"),
+        requireDifferentApprover: parseRules(shop?.approvalRules).requireDifferentApprover,
+      }),
+      selfRequested: actor.userId !== null && pendingApproval.requestedBy === actor.userId,
       reasons: (pendingApproval.reasons as { code: string; detail?: string }[]).map((reason) => ({
         code: reason.code,
         detail: reason.detail ?? "",
@@ -227,7 +236,6 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       create: can(actor, "quote.create"),
       edit: can(actor, "quote.edit"),
       submit: can(actor, "quote.submit"),
-      approve: can(actor, pendingApproval?.level === 2 ? "quote.approve.owner" : "quote.approve"),
       send: can(actor, "quote.send"),
       cancel: can(actor, "quote.cancel.any") || (isOwn && can(actor, "quote.cancel.own")),
       import: can(actor, "import.run"),
@@ -511,7 +519,7 @@ export default function QuoteDetail() {
           costs={data.costs}
         />
       )}
-      {quote.status === "PENDING_APPROVAL" && perms.approve && data.approval && (
+      {quote.status === "PENDING_APPROVAL" && data.approval && data.approval.decide !== "forbidden" && (
         <ApprovalSection approval={data.approval} onDecide={submit} busy={fetcher.state !== "idle"} />
       )}
       {quote.status === "APPROVED" && perms.send && (
@@ -1290,21 +1298,27 @@ function ApprovalSection({
             <s-list-item key={reason.code}>{t(`approval.reasons.${reason.code}`, { detail: reason.detail })}</s-list-item>
           ))}
         </s-unordered-list>
-        <s-text-area
-          label={t("quote.approval.comment")}
-          details={t("quote.approval.commentHelp")}
-          value={comment}
-          maxLength={2000}
-          onInput={(event) => setComment(event.currentTarget.value)}
-        ></s-text-area>
-        <s-stack direction="inline" gap="base">
-          <s-button variant="primary" onClick={() => onDecide("approve", { comment })} {...(busy ? { loading: true } : {})}>
-            {t("quote.approval.approve")}
-          </s-button>
-          <s-button tone="critical" onClick={() => onDecide("reject", { comment })} {...(busy ? { loading: true } : {})}>
-            {t("quote.approval.reject")}
-          </s-button>
-        </s-stack>
+        {approval.decide === "self" ? (
+          <s-text>{t(approval.selfRequested ? "approval.errors.selfApproval" : "approval.errors.secondApprover")}</s-text>
+        ) : (
+          <>
+            <s-text-area
+              label={t("quote.approval.comment")}
+              details={t("quote.approval.commentHelp")}
+              value={comment}
+              maxLength={2000}
+              onInput={(event) => setComment(event.currentTarget.value)}
+            ></s-text-area>
+            <s-stack direction="inline" gap="base">
+              <s-button variant="primary" onClick={() => onDecide("approve", { comment })} {...(busy ? { loading: true } : {})}>
+                {t("quote.approval.approve")}
+              </s-button>
+              <s-button tone="critical" onClick={() => onDecide("reject", { comment })} {...(busy ? { loading: true } : {})}>
+                {t("quote.approval.reject")}
+              </s-button>
+            </s-stack>
+          </>
+        )}
       </s-stack>
     </s-section>
   );
