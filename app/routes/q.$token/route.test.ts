@@ -10,6 +10,16 @@ import { action, loader } from "./route";
 
 vi.mock("../../jobs/queue.server", () => ({ enqueue: vi.fn(async () => "job-id"), getBoss: vi.fn(async () => ({})) }));
 const enqueueMock = vi.mocked(enqueue);
+// M12.4: the buyer's choice syncs inline with the offline token; here the sync is a no-op (the quote
+// stays QUEUED for its job), which the store test covers for real.
+vi.mock("../../shopify.server", async (original) => ({
+  ...(await original<typeof import("../../shopify.server")>()),
+  unauthenticated: { admin: async () => ({ admin: {} }) },
+}));
+vi.mock("../../models/sync.server", async (original) => ({
+  ...(await original<typeof import("../../models/sync.server")>()),
+  runSync: vi.fn(async () => undefined),
+}));
 
 let SHOP_A: string;
 let SHOP_B: string;
@@ -105,12 +115,12 @@ test("M10.4: the payment terms line, only when the quote has terms", async () =>
   expect((await get(tokenFor(SHOP_A, plain.id))).data.quote?.paymentTerms).toBeNull();
 });
 
-const accept = (token: string, poNumber: string) =>
+const accept = (token: string, poNumber: string, picks: [string, string][] = []) =>
   action({
     request: new Request(`https://vendora.test/q/${token}`, {
       method: "POST",
       headers: { "x-forwarded-for": randomUUID(), "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ poNumber }),
+      body: new URLSearchParams([["poNumber", poNumber], ...picks]),
     }),
     params: { token },
     context: {},
@@ -136,6 +146,36 @@ test("M9.3: accept saves the PO number and goes to checkout; a closed quote goes
   const closed = await accept(token, "PO-9");
   expect(closed.headers.get("Location")).toBe(`/q/${token}`);
   expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).poNumber).toBe("PO-4711");
+});
+
+test("M12.4: the buyer's picks are saved, totals recomputed and a sync queued; a bad pick is refused", async () => {
+  const quote = await testQuote(SHOP_A, { lines: 4, overrides: { status: "SENT", invoiceUrl: "https://shop.test/invoice" } });
+  const versionId = quote.currentVersionId!;
+  // Line 1 required, 2 optional (out), 3 + 4 alternative A (3 in): the default choice.
+  const setLine = (position: number, choice: string, selected: boolean) =>
+    db.quoteLine.updateMany({ where: { versionId, position }, data: { choice, selected } });
+  await setLine(1, "OPTIONAL", false);
+  await setLine(2, "A", true);
+  await setLine(3, "A", false);
+  const lines = await db.quoteLine.findMany({ where: { versionId }, orderBy: { position: "asc" } });
+  const token = tokenFor(SHOP_A, quote.id);
+  enqueueMock.mockClear();
+
+  // No pick in group A: refused, nothing saved.
+  expect(await statusOf(accept(token, "", [["optional", lines[1].id]]))).toBe(400);
+
+  const response = await accept(token, "", [
+    ["optional", lines[1].id],
+    ["group-A", lines[3].id],
+  ]);
+  const saved = await db.quoteLine.findMany({ where: { versionId }, orderBy: { position: "asc" } });
+  expect(saved.map((line) => line.selected)).toEqual([true, true, false, true]);
+  const version = await db.quoteVersion.findUniqueOrThrow({ where: { id: versionId } });
+  expect(version.total.toFixed(2)).toBe("60.00"); // 3 chosen lines × 20.00
+  expect(enqueueMock.mock.calls.filter(([queue]) => queue === "sync-draft-order")).toHaveLength(1);
+  expect(await db.auditEvent.count({ where: { shop: SHOP_A, quoteId: quote.id, action: "quote.lines_chosen" } })).toBe(1);
+  // The (mocked) sync didn't finish, so the buyer is sent back to the page with a message.
+  expect(response.headers.get("Location")).toBe(`/q/${token}?choice=failed`);
 });
 
 test("no checkout link unless the quote is SENT", async () => {

@@ -16,7 +16,7 @@ import { getBoss } from "../jobs/queue.server";
 import { audit } from "./audit.server";
 import { notify } from "./notify.server";
 import { can, requirePermission } from "./permissions";
-import { BLOCKING, type LineProblem, discountPctOf, marginOf } from "./pricing";
+import { BLOCKING, type LineProblem, discountPctOf, marginOf, worstChoice } from "./pricing";
 import { transition } from "./quote.server";
 import { refreshPrices } from "./version.server";
 
@@ -59,11 +59,19 @@ const submitQuote = async (actor: StaffActor, quoteId: string) => {
     ]);
     // M11.1: the submitter's own discount limit, if they have one, replaces the shop's.
     const memberLimit = member?.maxDiscountPct == null ? null : member.maxDiscountPct.toNumber();
+    // M12.4: with optional or alternative lines the stored totals are only the default choice, so the
+    // rules check the worst choice the buyer could make (highest discount and total, lowest margin).
+    const worst = version.lines.some((line) => line.choice !== null)
+      ? worstChoice(version.lines, version.quoteDiscountPct, quote.currencyCode)
+      : {
+          effectiveDiscountPct: discountPctOf(version.listTotal, version.discountTotal),
+          total: version.total,
+          marginPct: marginOf(version.lines, version.subtotal, version.total).marginPct,
+        };
     // Costs are in the shop's currency, so only a quote in that currency has a margin (M10.2).
-    const margin =
-      quote.currencyCode === shop.currencyCode ? marginOf(version.lines, version.subtotal, version.total).marginPct : null;
+    const margin = quote.currencyCode === shop.currencyCode ? worst.marginPct : null;
     const reasons = approvalReasons(
-      { effectiveDiscountPct: discountPctOf(version.listTotal, version.discountTotal), total: version.total },
+      { effectiveDiscountPct: worst.effectiveDiscountPct, total: worst.total },
       rulesFor(parseRules(shop.approvalRules), memberLimit),
       quote.currencyCode,
       margin,

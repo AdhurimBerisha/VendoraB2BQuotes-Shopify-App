@@ -140,3 +140,21 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* M12.4: optional / alternative lines the buyer hasn't picked. */
+.unchosen {
+  color: var(--muted);
+}
+
+.choice {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  cursor: pointer;
+}
+
+.choice input {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--accent);
+}

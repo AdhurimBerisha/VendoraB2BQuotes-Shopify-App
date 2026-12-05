@@ -3,12 +3,18 @@ import { D } from "../lib/money";
 import {
   type PricedLine,
   breaksLabel,
+  buyerSelection,
+  choiceError,
+  chosenTotal,
+  defaultSelection,
   lineTotal,
   marginOf,
   quantityProblems,
   quotedUnitPrice,
+  selections,
   totals,
   unitPrice,
+  worstChoice,
 } from "./pricing";
 
 const breaks = [
@@ -150,4 +156,65 @@ test("margin: none without costs or revenue", () => {
 
 test("margin: selling below cost is negative", () => {
   expect(marginOf([{ lineTotal: D(80), quantity: 1, unitCost: D(100) }], D(80), D(80)).marginPct?.toString()).toBe("-25");
+});
+
+// M12.4: optional and alternative lines.
+test("default choice: required in, optional out, first line of each group in", () => {
+  expect(defaultSelection([null, "OPTIONAL", "A", "A", "B", "B", null])).toEqual([true, false, true, false, true, false, true]);
+  expect(defaultSelection(["A"])).toEqual([true]); // a group left with one line (duplicate dropped one)
+});
+
+test("line types: a group needs two lines, and not every line may be optional", () => {
+  expect(choiceError([null, "OPTIONAL", "A", "A"])).toBeNull();
+  expect(choiceError([null, "A"])).toBe("groupTooSmall");
+  expect(choiceError(["OPTIONAL", "OPTIONAL"])).toBe("allOptional");
+  expect(choiceError(["A", "A"])).toBeNull();
+  expect(choiceError([])).toBeNull();
+});
+
+test("chosen total: chosen line totals minus the quote discount, rounded down", () => {
+  expect(chosenTotal([D("100.00"), D("33.33")], D(10), "USD").toFixed(2)).toBe("120.00");
+  expect(chosenTotal([D("100.00")], null, "USD").toFixed(2)).toBe("100.00");
+});
+
+test("buyer selection: optional picks and one line per group; anything else is refused", () => {
+  const lines = [
+    { id: "r", choice: null },
+    { id: "o", choice: "OPTIONAL" },
+    { id: "a1", choice: "A" },
+    { id: "a2", choice: "A" },
+  ];
+  expect(buyerSelection(lines, ["o", "a2"])).toEqual([true, true, false, true]);
+  expect(buyerSelection(lines, ["a1"])).toEqual([true, false, true, false]);
+  expect(buyerSelection(lines, ["o"])).toBeNull(); // no pick in group A
+  expect(buyerSelection(lines, ["a1", "a2"])).toBeNull(); // two in one group
+  expect(buyerSelection(lines, ["a1", "r"])).toBeNull(); // required lines can't be picked
+  expect(buyerSelection(lines, ["a1", "nope"])).toBeNull();
+});
+
+test("selections: every choice the buyer could make; more than 256 is refused on save", () => {
+  expect(selections([null, "OPTIONAL", "A", "A"])).toEqual([
+    [true, false, true, false],
+    [true, false, false, true],
+    [true, true, true, false],
+    [true, true, false, true],
+  ]);
+  expect(choiceError([...Array(8).fill("OPTIONAL"), null])).toBeNull(); // 2^8 = 256
+  expect(choiceError([...Array(9).fill("OPTIONAL"), null])).toBe("tooManyChoices");
+});
+
+test("worst choice: a deep alternative behind a full-price default is what the rules see", () => {
+  const line = (lineTotal: string, choice: string | null, unitCost: string | null = null) => ({
+    quantity: 1,
+    catalogPrice: D(100),
+    overridePrice: D(lineTotal),
+    discountPct: null,
+    lineTotal: D(lineTotal),
+    unitCost: unitCost === null ? null : D(unitCost),
+    choice,
+  });
+  const worst = worstChoice([line("100", null, "50"), line("100", "A", "50"), line("40", "A", "50")], null, "USD");
+  expect(worst.effectiveDiscountPct.toString()).toBe("30"); // 100 + 40 of 200 list
+  expect(worst.total.toFixed(2)).toBe("200.00"); // 100 + 100
+  expect(worst.marginPct?.toString()).toBe("28.6"); // (140 − 100) / 140
 });

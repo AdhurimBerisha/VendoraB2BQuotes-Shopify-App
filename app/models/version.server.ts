@@ -11,9 +11,12 @@ import { withoutItems } from "./attention";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
 import {
+  type Choice,
   type LineProblem,
   type PriceBreak,
   type PricedLine,
+  choiceError,
+  defaultSelection,
   lineKey,
   lineTotal,
   quantityProblems,
@@ -26,6 +29,7 @@ import { insertQuote, quoteFields, transition } from "./quote.server";
 // What staff choose per line. Catalog lines are priced from Shopify for the quote's company
 // location; custom lines (freight, fees, services; M9.2) carry their own title, unit price and
 // optional unit cost (M10.2). priceBreaks are staff's own tiers (M12.3); none = Shopify's breaks apply.
+// choice (M12.4): null/absent = required, OPTIONAL, or an alternative group A–E.
 type DraftLineInput =
   | {
       variantId: string;
@@ -33,12 +37,14 @@ type DraftLineInput =
       overridePrice?: Money | null;
       discountPct?: Money | null;
       priceBreaks?: PriceBreak[] | null;
+      choice?: Choice | null;
     }
   | {
       custom: { title: string; price: Money; cost?: Money | null };
       quantity: number;
       discountPct?: Money | null;
       priceBreaks?: PriceBreak[] | null;
+      choice?: Choice | null;
     };
 
 // A saved line back to input (refresh, duplicate, import, keeping Shopify's version).
@@ -51,12 +57,14 @@ const toLineInput = (line: QuoteLine): DraftLineInput => {
         overridePrice: line.overridePrice,
         discountPct: line.discountPct,
         priceBreaks,
+        choice: line.choice as Choice | null,
       }
     : {
         custom: { title: line.titleSnapshot, price: line.catalogPrice, cost: line.unitCost },
         quantity: line.quantity,
         discountPct: line.discountPct,
         priceBreaks,
+        choice: line.choice as Choice | null,
       };
 };
 
@@ -128,7 +136,15 @@ const priceLines = async (
         priceBreaks: ownBreaks ?? [],
       };
       const unitCost = line.custom.cost ?? null;
-      return { kind: "custom" as const, title: line.custom.title, priced, ownBreaks: !!ownBreaks, unitCost, problems: [] as LineProblem[] };
+      return {
+        kind: "custom" as const,
+        title: line.custom.title,
+        priced,
+        ownBreaks: !!ownBreaks,
+        unitCost,
+        problems: [] as LineProblem[],
+        choice: line.choice ?? null,
+      };
     }
     const price = prices.get(line.variantId);
     if (!price) throw new UserError("quote.errors.variantNotFound", { variantId: line.variantId });
@@ -153,9 +169,16 @@ const priceLines = async (
       ownBreaks: !!ownBreaks,
       unitCost,
       problems: lineProblems(price, line.quantity, currency),
+      choice: line.choice ?? null,
     };
   });
-  return { lines, totals: totals(lines.map((line) => line.priced), quoteDiscountPct, currency) };
+  // M12.4: the version's totals are the chosen lines; a new save starts from the default choice.
+  const selection = defaultSelection(lines.map((line) => line.choice));
+  const chosen = lines.filter((_, index) => selection[index]);
+  return {
+    lines: lines.map((line, index) => ({ ...line, selected: selection[index] })),
+    totals: totals(chosen.map((line) => line.priced), quoteDiscountPct, currency),
+  };
 };
 type PricedLines = Awaited<ReturnType<typeof priceLines>>;
 
@@ -184,6 +207,8 @@ const lineRows = (versionId: string, lines: PricedLines["lines"], currency: stri
             .map((priceBreak) => ({ minimumQuantity: priceBreak.minimumQuantity, price: priceBreak.price.toString() }))
         : undefined,
       ownPriceBreaks: line.ownBreaks,
+      choice: line.choice,
+      selected: line.selected,
     };
   });
 
@@ -203,6 +228,8 @@ const saveDraftLines = async (
   });
   if (!found) throw new NotFoundError();
   const currency = found.currencyCode;
+  const badChoices = choiceError(input.map((line) => line.choice ?? null));
+  if (badChoices) throw new UserError(`quote.errors.${badChoices}`);
 
   // M10.2: a custom line sent without a cost (by staff who can't see costs) keeps its saved cost.
   const savedCosts = new Map((found.currentVersion?.lines ?? []).map((line) => [line.titleSnapshot, line.unitCost]));
@@ -344,6 +371,9 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
             problems: line.problems ?? undefined,
             priceBreaks: line.priceBreaks ?? undefined,
             ownPriceBreaks: line.ownPriceBreaks,
+            // M12.4: the buyer's last choice carries over until staff save the lines.
+            choice: line.choice,
+            selected: line.selected,
           })),
         },
       },

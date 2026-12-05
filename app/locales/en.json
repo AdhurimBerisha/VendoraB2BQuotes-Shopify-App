@@ -257,7 +257,14 @@
         "overwrite": "Save mine anyway"
       },
       "priceBreaksFor": "Price breaks for {{product}}",
-      "priceBreaksValue": "Price breaks: {{breaks}}"
+      "priceBreaksValue": "Price breaks: {{breaks}}",
+      "lineType": "Line type",
+      "lineTypeFor": "Line type for {{product}}",
+      "required": "Required",
+      "optional": "Optional",
+      "alternative": "Alternative {{group}}",
+      "notChosen": "Not chosen",
+      "choicesHelp": "Totals count the required lines and the first line of each alternative group. Optional lines aren't included until the buyer picks them. The buyer chooses on the quote page before accepting."
     },
     "breaks": {
       "heading": "Price breaks: {{product}}",
@@ -352,13 +359,17 @@
       "unknownTerms": "Choose payment terms from the list.",
       "termsCantBeRemoved": "Shopify can't remove payment terms from a draft order that already has them. Choose other terms, for example Due on receipt.",
       "termsLocked": "Payment terms can only be changed while the quote is a draft. Revise it first.",
-      "cantAssign": "Quotes can only be assigned to team members who aren’t viewers."
+      "cantAssign": "Quotes can only be assigned to team members who aren’t viewers.",
+      "groupTooSmall": "Each alternative group needs at least two lines.",
+      "allOptional": "At least one line must not be optional.",
+      "tooManyChoices": "Too many combinations for the buyer (at most 256). Use fewer optional lines or smaller alternative groups."
     }
   },
   "history": {
     "quote": {
       "created": "created the quote",
       "lines_saved": "saved the lines",
+      "lines_chosen": "picked their optional and alternative lines",
       "submitted": "submitted for approval",
       "approved": "approved",
       "escalated": "approved and passed it to an owner for sign-off",
@@ -634,6 +645,7 @@
     "discounts": "Discounts",
     "totalExclTax": "Total (excl. tax and shipping)",
     "taxNote": "Taxes and shipping are calculated at checkout.",
+    "choicesNote": "The total counts the chosen lines. Optional and alternative lines marked \"not chosen\" are left out.",
     "notes": "Notes",
     "terms": "Terms",
     "page": "Page {{page}} of {{pages}}"
@@ -759,7 +771,13 @@
     "downloadPdf": "Download PDF",
     "accept": "Review and accept",
     "poNumber": "Your PO number (optional)",
+    "optional": "Optional",
+    "option": "Option {{group}}",
+    "notChosen": "not chosen",
+    "choiceHelp": "Tick the optional items you want and pick one item from each option group. The total updates as you choose.",
     "errors": {
+      "choiceFailed": "We couldn't update your order. Try again in a minute.",
+      "badChoice": "Pick one item from each option group.",
       "notFound": "This quote link doesn't work. It may have expired or been mistyped. Ask the seller for a new link.",
       "rateLimited": "Too many requests. Wait a minute, then try again.",
       "failed": "Something went wrong. Try again later."

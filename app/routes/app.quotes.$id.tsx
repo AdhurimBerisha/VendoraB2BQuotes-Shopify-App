@@ -20,7 +20,7 @@ import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionI
 import { resolveAttention } from "../models/attention-actions.server";
 import { quoteHistory } from "../models/audit.server";
 import { can, requirePermission } from "../models/permissions";
-import { BLOCKING, type LineProblem, breaksLabel, marginOf, storedBreaks } from "../models/pricing";
+import { BLOCKING, CHOICES, type LineProblem, breaksLabel, marginOf, storedBreaks } from "../models/pricing";
 import { cancelQuote, getQuote, quoteLabel, savePaymentTerms, setExpiry, setPoNumber } from "../models/quote.server";
 import { getShop } from "../models/shop.server";
 import { listStaff } from "../models/staff.server";
@@ -75,7 +75,9 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   // Costs are in the shop's currency, so only quotes in that currency have a margin (M10.2).
   const shopCurrency = shop?.currencyCode ?? quote.currencyCode;
   const showCosts = seesCosts === true && quote.currencyCode === shopCurrency;
-  const margin = version && showCosts ? marginOf(version.lines, version.subtotal, version.total) : null;
+  // M12.4: the quote's margin is over the chosen lines, like its totals.
+  const margin =
+    version && showCosts ? marginOf(version.lines.filter((line) => line.selected), version.subtotal, version.total) : null;
   const staffName = (userId: bigint | string | null) =>
     userId === null ? null : (staff.find((member) => member.shopifyUserId.toString() === userId.toString())?.displayName ?? null);
   const address = location?.shippingAddress;
@@ -137,6 +139,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
             }))
           : [],
         breaksLabel: breaksLabel(line.priceBreaks, money),
+        choice: line.choice ?? "", // M12.4: "" = required
+        selected: line.selected,
         // M10.2, empty unless this staff member may see costs (never sent to the browser otherwise).
         unitCost: showCosts ? percentText(line.unitCost) : "",
         cost: showCosts && line.unitCost ? money(line.unitCost) : "",
@@ -248,6 +252,8 @@ const priceBreaksSchema = z
   .max(5)
   .default([])
   .refine((breaks) => new Set(breaks.map((priceBreak) => priceBreak.minimumQuantity)).size === breaks.length);
+// M12.4: null = required.
+const choiceSchema = z.enum(CHOICES).nullable().default(null);
 const lineSchema = z.union([
   z.object({
     variantId: gid("ProductVariant"),
@@ -255,6 +261,7 @@ const lineSchema = z.union([
     overridePrice: optionalDecimal(),
     discountPct: optionalDecimal(100),
     priceBreaks: priceBreaksSchema,
+    choice: choiceSchema,
   }),
   // M9.2: freight, fees, services: a name and a price, no product.
   z.object({
@@ -267,6 +274,7 @@ const lineSchema = z.union([
     quantity: quantitySchema,
     discountPct: optionalDecimal(100),
     priceBreaks: priceBreaksSchema,
+    choice: choiceSchema,
   }),
 ]);
 
@@ -711,8 +719,11 @@ type EditLine = {
   marginPct: string; // saved lines only
   priceBreaks: EditBreak[]; // M12.3: staff's own; [] = Shopify's apply
   breaksLabel: string; // the breaks in effect, as saved
+  choice: string; // M12.4: "" = required, OPTIONAL or a group letter
+  selected: boolean; // in the draft order (as saved)
 };
 type EditBreak = { minimumQuantity: string; price: string };
+const REQUIRED = "REQUIRED"; // M12.4: the line type select's value for "" (required)
 
 const quantityError = (value: string) => !/^\d+$/.test(value) || +value < 1 || +value > 100_000;
 const decimalError = (value: string, max?: number) => {
@@ -765,7 +776,11 @@ function LinesSection({
   // With unsaved edits we keep them, so the next save fails with changedByOther instead of losing them.
   if (lockVersion !== baseLock && !dirty && !conflict) loadLatest();
 
-  const update = (index: number, field: "title" | "quantity" | "overridePrice" | "discountPct" | "unitCost", value: string) => {
+  const update = (
+    index: number,
+    field: "title" | "quantity" | "overridePrice" | "discountPct" | "unitCost" | "choice",
+    value: string,
+  ) => {
     setLines((current) => current.map((line, i) => (i === index ? { ...line, [field]: value } : line)));
     setDirty(true);
   };
@@ -840,6 +855,8 @@ function LinesSection({
           marginPct: "",
           priceBreaks: [],
           breaksLabel: "",
+          choice: "",
+          selected: true,
         })),
     ]);
     setDirty(true);
@@ -864,6 +881,8 @@ function LinesSection({
         marginPct: "",
         priceBreaks: [],
         breaksLabel: "",
+        choice: "",
+        selected: true,
       },
     ]);
     setDirty(true);
@@ -893,6 +912,7 @@ function LinesSection({
                   quantity: line.quantity,
                   discountPct: line.discountPct,
                   priceBreaks: line.priceBreaks,
+                  choice: line.choice || null,
                 }
               : {
                   variantId: line.variantId,
@@ -900,6 +920,7 @@ function LinesSection({
                   overridePrice: line.overridePrice,
                   discountPct: line.discountPct,
                   priceBreaks: line.priceBreaks,
+                  choice: line.choice || null,
                 },
           ),
         ),
@@ -970,6 +991,33 @@ function LinesSection({
                       {line.sku && <s-text color="subdued">{line.sku}</s-text>}
                       {line.breaksLabel && (
                         <s-text color="subdued">{t("quote.lines.priceBreaksValue", { breaks: line.breaksLabel })}</s-text>
+                      )}
+                      {editable ? (
+                        <s-select
+                          label={t("quote.lines.lineTypeFor", { product: line.title || t("quote.lines.customItem") })}
+                          labelAccessibilityVisibility="exclusive"
+                          value={line.choice || REQUIRED}
+                          onChange={(event) => update(index, "choice", event.currentTarget.value === REQUIRED ? "" : event.currentTarget.value)}
+                        >
+                          {/* Not value="": an empty option value submits its label (M10.4). */}
+                          <s-option value={REQUIRED} defaultSelected={!line.choice}>
+                            {t("quote.lines.required")}
+                          </s-option>
+                          {CHOICES.map((choice) => (
+                            <s-option key={choice} value={choice} defaultSelected={line.choice === choice}>
+                              {choice === "OPTIONAL" ? t("quote.lines.optional") : t("quote.lines.alternative", { group: choice })}
+                            </s-option>
+                          ))}
+                        </s-select>
+                      ) : (
+                        line.choice && (
+                          <s-stack direction="inline" gap="small-200">
+                            <s-badge>
+                              {line.choice === "OPTIONAL" ? t("quote.lines.optional") : t("quote.lines.alternative", { group: line.choice })}
+                            </s-badge>
+                            {!line.selected && <s-badge tone="neutral">{t("quote.lines.notChosen")}</s-badge>}
+                          </s-stack>
+                        )
                       )}
                       {line.problems.map((problem) => (
                         <s-text key={problem} tone={BLOCKING.includes(problem) ? "critical" : "caution"}>
@@ -1082,6 +1130,7 @@ function LinesSection({
             </s-table-body>
           </s-table>
         )}
+        {lines.some((line) => line.choice) && <s-text color="subdued">{t("quote.lines.choicesHelp")}</s-text>}
         {editable && (
           <s-modal
             id="price-breaks-modal"

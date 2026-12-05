@@ -90,6 +90,7 @@ type DraftInputSource = {
       overridePrice: Money | null;
       discountPct: Money | null;
       priceBreaks?: unknown; // M12.3
+      selected?: boolean; // M12.4: false = optional or alternative line the buyer didn't take
     }[];
   };
   location: { shippingAddress?: CompanyAddress; billingAddress?: CompanyAddress };
@@ -116,7 +117,7 @@ const draftOrderInput = ({ quote, version, location, shop, paymentTermsType = nu
         companyContactId: quote.companyContactId,
       },
     },
-    lineItems: version.lines.map((line) => {
+    lineItems: version.lines.filter((line) => line.selected !== false).map((line) => {
       // Always the quote's unit price: Shopify's live price can drift after approval (exchange rates,
       // catalog edits), and the customer must pay what was approved.
       const unitPrice = {

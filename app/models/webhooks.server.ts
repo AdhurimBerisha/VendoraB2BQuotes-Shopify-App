@@ -88,7 +88,8 @@ const onDraftUpdate = async (shop: string, payload: DraftOrderPayload) => {
     if (quote.syncStatus === "QUEUED" || quote.syncStatus === "SYNCING") return;
     const synced = quote.versions.find((version) => version.id === quote.syncedVersionId);
     if (!synced) return;
-    const ours = linesKey(synced.lines.map((line) => ({ ...line, title: line.titleSnapshot })));
+    // M12.4: only the chosen lines are in the draft order.
+    const ours = linesKey(synced.lines.filter((line) => line.selected).map((line) => ({ ...line, title: line.titleSnapshot })));
     const theirs = linesKey(
       payload.line_items.map((line) => ({
         variantId: line.variant_id ? gid("ProductVariant", line.variant_id) : null,

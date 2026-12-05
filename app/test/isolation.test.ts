@@ -144,6 +144,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "sync.SyncInFlight": NA("error class"),
   "sync.giveUpInvoice": HERE,
   "sync.giveUpSync": HERE,
+  "sync.queueSync": NA("inside requestSync / the buyer's choice; quote found by shop first"),
   "sync.requestSync": HERE,
   "sync.runSendInvoice": NA("job; shop from our own job data"),
   "sync.runSync": "sync.server.test.ts",

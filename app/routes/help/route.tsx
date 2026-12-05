@@ -121,7 +121,10 @@ export default function Help() {
                 or set <Ui>Your price</Ui> or a <Ui>Discount</Ui> % on a line. A quote discount applies to the whole
                 quote. The <Ui>Price breaks</Ui> button on a line adds lower prices for larger quantities (for example
                 10 or more at $9). The buyer sees them on the quote, and the draft order gets the price for the quoted
-                quantity.
+                quantity. A line&apos;s <Ui>Line type</Ui> makes it <Ui>Optional</Ui> (the buyer may add it) or puts it in
+                an <Ui>Alternative</Ui> group (the buyer takes one line of the group). The buyer chooses on the quote page
+                before accepting, and the draft order gets only the chosen lines. Approval rules check the buyer&apos;s worst possible
+                choice (highest discount and total, lowest margin).
               </li>
               <li>
                 Press <Ui>Save lines</Ui>. The totals update when you save.

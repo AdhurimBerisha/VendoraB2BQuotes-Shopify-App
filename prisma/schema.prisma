@@ -115,6 +115,8 @@ model QuoteLine {
   problems       Json?
   priceBreaks    Json? // M12.3: the breaks in effect, [{ minimumQuantity, price }] in quote currency; null = none
   ownPriceBreaks Boolean      @default(false) // M12.3: true = staff entered them; false = Shopify's catalog breaks
+  choice         String? // M12.4: null = required, OPTIONAL, or an alternative group A–E (the buyer takes one)
+  selected       Boolean      @default(true) // M12.4: in the draft order now (default choice, or the buyer's)
 
   // Every page and job reads a version's lines in position order (Postgres doesn't index FKs by itself).
   @@index([versionId, position])

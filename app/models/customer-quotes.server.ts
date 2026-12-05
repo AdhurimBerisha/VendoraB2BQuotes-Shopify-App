@@ -29,7 +29,7 @@ type CustomerQuote = {
   currencyCode: string;
   expiresAt: string | null;
   timeZone: string; // M10.1: the shop's zone, so the buyer sees the shop's expiry date, not their own day
-  invoiceUrl: string | null;
+  invoiceUrl: string | null; // checkout, or the quote page when the buyer must choose lines (M12.4)
   pdfUrl: string | null;
   poNumber: string | null; // M9.3
   paymentTerms: { name: string; depositPct: number | null } | null; // M10.4
@@ -66,7 +66,12 @@ const listCustomerQuotes = async (
     db.shop.findUniqueOrThrow({ where: { id: shop } }),
     db.quote.findMany({
       where: { shop, companyId: { in: companyIds }, status: { in: page ? [...VIEWS[page.view]] : VISIBLE } },
-      include: { currentVersion: { select: { total: true, versionNumber: true } } },
+      include: {
+        currentVersion: {
+          // M12.4: one line with a choice is enough to know the buyer must choose on the quote page.
+          select: { total: true, versionNumber: true, lines: { where: { choice: { not: null } }, select: { id: true }, take: 1 } },
+        },
+      },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       take: take + 1,
       ...(page?.cursor ? { cursor: { id: page.cursor }, skip: 1 } : {}),
@@ -82,6 +87,14 @@ const listCustomerQuotes = async (
   const list = quotes.map((quote) => {
     // The signed link stops working 7 days after expiry (M3.2); don't offer a dead link.
     const linkAlive = !quote.expiresAt || quote.expiresAt.getTime() + 7 * DAY_MS > now;
+    const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
+      shop,
+      quoteId: quote.id,
+      version: quote.currentVersion?.versionNumber ?? 1,
+      expiresAt: quote.expiresAt,
+    });
+    // M12.4: with optional or alternative lines, Accept opens the quote page, where the buyer chooses.
+    const hasChoices = !!quote.currentVersion?.lines.length;
     return {
       id: quote.id,
       label: `${shopRow.quotePrefix}${quote.number}`,
@@ -90,17 +103,10 @@ const listCustomerQuotes = async (
       currencyCode: quote.currencyCode,
       expiresAt: quote.expiresAt?.toISOString() ?? null,
       timeZone: shopRow.timezone,
-      invoiceUrl: quote.status === "SENT" ? quote.invoiceUrl : null,
+      invoiceUrl: quote.status === "SENT" && quote.invoiceUrl ? (hasChoices && linkAlive ? link : quote.invoiceUrl) : null,
       poNumber: quote.poNumber,
       paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
-      pdfUrl: linkAlive
-        ? `${quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
-            shop,
-            quoteId: quote.id,
-            version: quote.currentVersion?.versionNumber ?? 1,
-            expiresAt: quote.expiresAt,
-          })}/pdf`
-        : null,
+      pdfUrl: linkAlive ? `${link}/pdf` : null,
     };
   });
   return { quotes: list, nextCursor };

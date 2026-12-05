@@ -73,12 +73,15 @@ const loadQuotePdfData = async (
       quantity: line.quantity,
       unitPrice: money(quotedUnitPrice(line)),
       priceBreaks: breaksLabel(line.priceBreaks, money), // M12.3
+      choice: line.choice, // M12.4: null = required, OPTIONAL or a group letter
+      selected: line.selected,
       discount: line.discountPct && !line.discountPct.isZero() ? `${line.discountPct.toString()} %` : "",
       lineTotal: money(line.lineTotal),
     })),
     listTotal: money(version.listTotal),
     discountTotal: money(version.discountTotal),
     total: money(version.total),
+    hasChoices: version.lines.some((line) => line.choice !== null),
     note: version.note,
   };
 };

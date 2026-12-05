@@ -48,8 +48,9 @@ const acceptShopifyLines = async (actor: StaffActor, quoteId: string, theirs: st
   );
   const input = lines.flatMap(({ key, quantity }): DraftLineInput[] => {
     const before = previous.get(key);
-    if (key.startsWith("custom:")) return before ? [{ ...toLineInput(before), quantity }] : [];
-    return [before ? { ...toLineInput(before), quantity } : { variantId: key, quantity }];
+    // M12.4: Shopify's lines are what the buyer takes, so none stays optional or an alternative.
+    if (key.startsWith("custom:")) return before ? [{ ...toLineInput(before), quantity, choice: null }] : [];
+    return [before ? { ...toLineInput(before), quantity, choice: null } : { variantId: key, quantity }];
   });
   await saveDraftLines(actor, quoteId, quote.lockVersion, input, quote.currentVersion?.quoteDiscountPct ?? null);
 };
