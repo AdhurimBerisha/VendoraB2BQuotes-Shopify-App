@@ -15,7 +15,7 @@ import { requirePermission } from "./permissions";
 
 // M12.5: the thread between staff and the buyer. Both sides write only while the quote is SENT.
 const MAX_LENGTH = 1000;
-const BUYER_LIMIT = 10; // messages per hour per quote
+const BUYER_LIMIT = 10; // messages per hour per quote and sender
 
 type Tx = Prisma.TransactionClient;
 
@@ -95,10 +95,11 @@ const postBuyerMessage = async (
   actor: CustomerActor,
   quote: { id: string; status: string; assignedToUserId: bigint | null },
   body: string,
+  sender: string = actor.customerId, // the public page passes the IP (everyone there is the contact)
 ) => {
   const text = cleanBody(body);
   if (quote.status !== "SENT") throw new ConflictError("quote.messages.closed");
-  if (!rateLimit(`message:${actor.shop}:${quote.id}`, BUYER_LIMIT, 3_600_000)) {
+  if (!rateLimit(`message:${actor.shop}:${quote.id}:${sender}`, BUYER_LIMIT, 3_600_000)) {
     throw new UserError("quote.messages.rateLimited", {}, 429);
   }
   await getBoss(); // start pg-boss outside the transaction (see enqueue)

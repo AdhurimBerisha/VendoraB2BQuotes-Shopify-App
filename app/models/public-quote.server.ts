@@ -92,8 +92,10 @@ const chooseLines = async ({ quote, version }: PublicQuote, actor: CustomerActor
   const selection = buyerSelection(version.lines, picked);
   if (!selection) throw new UserError("publicQuote.errors.badChoice");
   if (version.lines.every((line, index) => line.selected === selection[index])) {
-    // Saved on an earlier try, but its sync hasn't reached Shopify yet: the checkout isn't updated.
-    return quote.syncStatus === "QUEUED" || quote.syncStatus === "SYNCING" ? null : quote.invoiceUrl;
+    // Saved on an earlier try: the checkout matches only once synced. Still syncing: try again shortly.
+    // FAILED or NEEDS_ATTENTION: fall through and sync again, never hand out a checkout with the old lines.
+    if (quote.syncStatus === "SYNCED") return quote.invoiceUrl;
+    if (quote.syncStatus === "QUEUED" || quote.syncStatus === "SYNCING") return null;
   }
 
   const chosen = version.lines.filter((_, index) => selection[index]);
@@ -170,9 +172,10 @@ const acceptPublicQuote = async (request: Request, token: string, poNumber: stri
 const postPublicMessage = async (request: Request, token: string, body: string): Promise<"sent" | "limited" | "closed"> => {
   const { quote, superseded } = await findPublicQuote(request, token);
   if (superseded || quote.status !== "SENT") return "closed";
+  // The link's holder acts as the contact, so the limit is per IP: someone else can't use up the buyer's.
   const actor: CustomerActor = { type: "CUSTOMER", shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
   try {
-    await postBuyerMessage(actor, quote, body);
+    await postBuyerMessage(actor, quote, body, clientIp(request));
   } catch (error) {
     if (error instanceof UserError && error.status === 429) return "limited";
     throw error;

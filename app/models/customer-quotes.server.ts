@@ -35,7 +35,7 @@ type CustomerQuote = {
   poNumber: string | null; // M9.3
   paymentTerms: { name: string; depositPct: number | null } | null; // M10.4
   shopName: string; // M12.5: who the staff messages are from
-  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: the last 50, oldest first
+  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: all of them, oldest first
 };
 type CustomerAction = "decline" | "changes";
 
