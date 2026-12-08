@@ -39,7 +39,8 @@ const collectCustomerData = async (shop: string, customerId: number) => {
   const gid = customerGid(customerId);
   const [quotes, messages] = await Promise.all([
     db.quote.findMany({
-      where: { shop, contactCustomerId: gid },
+      // M12.5: also quotes where they wrote but aren't the contact (a colleague's company quote).
+      where: { shop, OR: [{ contactCustomerId: gid }, { messages: { some: { customerId: gid } } }] },
       include: { versions: { include: { lines: true }, orderBy: { versionNumber: "asc" } } },
     }),
     db.quoteMessage.findMany({ where: { shop, customerId: gid }, orderBy: { createdAt: "asc" } }), // M12.5
