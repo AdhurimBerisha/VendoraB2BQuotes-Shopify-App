@@ -18,6 +18,10 @@ import { savePoNumber, transition } from "./quote.server";
 // M10.8: the page shows open (SENT) and past quotes in two sections, a page of 20 at a time.
 const VIEWS = { open: ["SENT"], past: ["ORDERED", "DECLINED", "EXPIRED"] } as const;
 const VISIBLE = [...VIEWS.open, ...VIEWS.past];
+// A quote the buyer asked for (storefront, request again) shows under Open as REQUESTED while staff prepare it,
+// so the buyer knows it arrived. Staff's own drafts stay hidden.
+const PREPARING = ["DRAFT", "PENDING_APPROVAL", "APPROVED"];
+const BUYER_SOURCES = ["storefront", "storefront_button", "customer_again"]; // quote.created `source` (quote-request.server.ts)
 const PAGE = 20;
 type CustomerView = keyof typeof VIEWS;
 const DAY_MS = 86_400_000;
@@ -35,7 +39,7 @@ type CustomerQuote = {
   poNumber: string | null; // M9.3
   paymentTerms: { name: string; depositPct: number | null } | null; // M10.4
   shopName: string; // M12.5: who the staff messages are from
-  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: the last 50, oldest first
+  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: all of them, oldest first
 };
 type CustomerAction = "decline" | "changes";
 
@@ -56,6 +60,25 @@ const authenticateCustomer = async (request: Request) => {
   return { actor, admin, companyIds, cors };
 };
 
+// Quotes of these companies still with staff that a buyer asked for (not staff's own drafts).
+const buyerRequestIds = async (shop: string, companyIds: string[]) => {
+  const preparing = await db.quote.findMany({
+    where: { shop, companyId: { in: companyIds }, status: { in: PREPARING } },
+    select: { id: true },
+  });
+  if (preparing.length === 0) return [];
+  const created = await db.auditEvent.findMany({
+    where: {
+      shop,
+      action: "quote.created",
+      quoteId: { in: preparing.map((quote) => quote.id) },
+      OR: BUYER_SOURCES.map((source) => ({ data: { path: ["source"], equals: source } })),
+    },
+    select: { quoteId: true },
+  });
+  return created.flatMap((event) => (event.quoteId ? [event.quoteId] : []));
+};
+
 // No internal notes, attention items or rep details: only what the buyer already received.
 // Without a view: the last 50 of all (extensions before M10.8 call it that way).
 const listCustomerQuotes = async (
@@ -65,16 +88,20 @@ const listCustomerQuotes = async (
 ): Promise<{ quotes: CustomerQuote[]; nextCursor: string | null }> => {
   if (companyIds.length === 0) return { quotes: [], nextCursor: null };
   const take = page ? PAGE : 50;
+  const status = page?.view === "open"
+    ? { OR: [{ status: { in: [...VIEWS.open] } }, { id: { in: await buyerRequestIds(shop, companyIds) } }] }
+    : { status: { in: page ? [...VIEWS[page.view]] : VISIBLE } };
   const [shopRow, rows] = await Promise.all([
     db.shop.findUniqueOrThrow({ where: { id: shop } }),
     db.quote.findMany({
-      where: { shop, companyId: { in: companyIds }, status: { in: page ? [...VIEWS[page.view]] : VISIBLE } },
+      where: { shop, companyId: { in: companyIds }, ...status },
       include: {
         currentVersion: {
           // M12.4: one line with a choice is enough to know the buyer must choose on the quote page.
           select: { total: true, versionNumber: true, lines: { where: { choice: { not: null } }, select: { id: true }, take: 1 } },
         },
-        messages: { select: { author: true, body: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 50 },
+        // All of them (M12.5): written only while SENT, rate-limited for the buyer.
+        messages: { select: { author: true, body: true, createdAt: true }, orderBy: { createdAt: "asc" } },
       },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       take: take + 1,
@@ -99,10 +126,11 @@ const listCustomerQuotes = async (
     });
     // M12.4: with optional or alternative lines, Accept opens the quote page, where the buyer chooses.
     const hasChoices = !!quote.currentVersion?.lines.length;
+    const requested = PREPARING.includes(quote.status);
     return {
       id: quote.id,
       label: `${shopRow.quotePrefix}${quote.number}`,
-      status: quote.status,
+      status: requested ? "REQUESTED" : quote.status, // internal states (approval) stay with staff
       total: quote.currentVersion?.total.toString() ?? "0",
       currencyCode: quote.currencyCode,
       expiresAt: quote.expiresAt?.toISOString() ?? null,
@@ -110,11 +138,10 @@ const listCustomerQuotes = async (
       invoiceUrl: quote.status === "SENT" && quote.invoiceUrl ? (hasChoices && linkAlive ? link : quote.invoiceUrl) : null,
       poNumber: quote.poNumber,
       paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
-      pdfUrl: linkAlive ? `${link}/pdf` : null,
+      pdfUrl: linkAlive && !requested ? `${link}/pdf` : null, // no PDF before staff send the prices
       shopName: shopRow.name ?? shop,
       messages: quote.messages
-        .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() }))
-        .reverse(),
+        .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() })),
     };
   });
   return { quotes: list, nextCursor };

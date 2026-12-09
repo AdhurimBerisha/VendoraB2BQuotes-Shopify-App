@@ -2,6 +2,8 @@
   "name": "Request a quote",
   "settings": {
     "label": "Button label",
-    "show_message": "Show a message box"
+    "show_message": "Show a message box",
+    "proxy_path": "App proxy path",
+    "proxy_path_info": "Only change this if you customized Vendora's app proxy URL in Settings → Apps. Use the path part, for example /apps/vendora."
   }
 }

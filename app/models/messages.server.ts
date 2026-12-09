@@ -15,7 +15,7 @@ import { requirePermission } from "./permissions";
 
 // M12.5: the thread between staff and the buyer. Both sides write only while the quote is SENT.
 const MAX_LENGTH = 1000;
-const BUYER_LIMIT = 10; // messages per hour per quote
+const BUYER_LIMIT = 10; // messages per hour per quote and sender
 
 type Tx = Prisma.TransactionClient;
 
@@ -45,8 +45,13 @@ const addMessage = async (tx: Tx, actor: StaffActor | CustomerActor, quoteId: st
 };
 
 // Saved first; then Shopify's invoice email tells the buyer (from the store's sender, with the
-// quote link to reply). Returns the email's error, if any: the message stays saved either way.
-const postStaffMessage = async (actor: StaffActor, quoteId: string, body: string): Promise<{ emailError: string | null }> => {
+// quote link to reply). Returns why the email failed (an i18n key under quote.messages), if it did:
+// the message stays saved either way.
+const postStaffMessage = async (
+  actor: StaffActor,
+  quoteId: string,
+  body: string,
+): Promise<{ emailError: "emailNoAddress" | "emailFailed" | null }> => {
   requirePermission(actor, "quote.send");
   const text = cleanBody(body);
   const quote = await db.quote.findFirst({
@@ -60,7 +65,7 @@ const postStaffMessage = async (actor: StaffActor, quoteId: string, body: string
   try {
     const contact = await getContact(actor.admin, quote.companyContactId);
     const to = contact?.customer?.defaultEmailAddress?.emailAddress;
-    if (!to) return { emailError: "The contact has no email address" };
+    if (!to) return { emailError: "emailNoAddress" };
     const shop = await db.shop.findUniqueOrThrow({ where: { id: actor.shop } });
     const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
       shop: actor.shop,
@@ -79,7 +84,7 @@ const postStaffMessage = async (actor: StaffActor, quoteId: string, body: string
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn({ shop: actor.shop, quoteId, error: message }, "message email to buyer failed");
-    return { emailError: message };
+    return { emailError: "emailFailed" };
   }
   logger.info({ shop: actor.shop, quoteId }, "staff message sent");
   return { emailError: null };
@@ -90,10 +95,11 @@ const postBuyerMessage = async (
   actor: CustomerActor,
   quote: { id: string; status: string; assignedToUserId: bigint | null },
   body: string,
+  sender: string = actor.customerId, // the public page passes the IP (everyone there is the contact)
 ) => {
   const text = cleanBody(body);
   if (quote.status !== "SENT") throw new ConflictError("quote.messages.closed");
-  if (!rateLimit(`message:${actor.shop}:${quote.id}`, BUYER_LIMIT, 3_600_000)) {
+  if (!rateLimit(`message:${actor.shop}:${quote.id}:${sender}`, BUYER_LIMIT, 3_600_000)) {
     throw new UserError("quote.messages.rateLimited", {}, 429);
   }
   await getBoss(); // start pg-boss outside the transaction (see enqueue)

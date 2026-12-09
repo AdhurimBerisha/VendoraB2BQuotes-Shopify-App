@@ -3,6 +3,7 @@
     class="vendora-rfq"
     data-location-id="{{ customer.current_location.id }}"
     data-variant-id="{{ product.selected_or_first_available_variant.id }}"
+    data-proxy-path="{{ block.settings.proxy_path | default: '/apps/vendora' | escape }}"
     data-msg-sending="{{ 'request_quote.sending' | t }}"
     data-msg-empty="{{ 'request_quote.empty' | t }}"
     data-msg-done="{{ 'request_quote.done' | t: quote: '__QUOTE__' }}"
@@ -42,7 +43,8 @@
   "stylesheet": "request-quote.css",
   "settings": [
     { "type": "text", "id": "label", "label": "t:settings.label", "default": "Request a quote" },
-    { "type": "checkbox", "id": "show_message", "label": "t:settings.show_message", "default": true }
+    { "type": "checkbox", "id": "show_message", "label": "t:settings.show_message", "default": true },
+    { "type": "text", "id": "proxy_path", "label": "t:settings.proxy_path", "info": "t:settings.proxy_path_info", "default": "/apps/vendora" }
   ]
 }
 {% endschema %}

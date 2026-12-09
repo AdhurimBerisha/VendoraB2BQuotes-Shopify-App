@@ -69,6 +69,18 @@ test("within the rules a quote is approved straight away", async () => {
   expect(await db.approval.count({ where: { versionId: quote.currentVersionId! } })).toBe(0);
 });
 
+test("submitting a quote without a rep makes the submitter its rep; an assigned quote keeps its rep", async () => {
+  const unassigned = await draftQuote();
+  await db.quote.update({ where: { id: unassigned }, data: { assignedToUserId: null } }); // like a buyer's request
+  await submitQuote(manager(), unassigned);
+  expect((await getQuote(SHOP, unassigned)).assignedToUserId).toBe(2n);
+  expect(await history(unassigned)).toContain("quote.assigned");
+
+  const assigned = await draftQuote(); // created by the rep (1n)
+  await submitQuote(manager(), assigned);
+  expect((await getQuote(SHOP, assigned)).assignedToUserId).toBe(1n);
+});
+
 test("scenario 2: a discount changed after approval needs approval again", async () => {
   // v1: 10 % is within the 15 % limit → approved without a manager.
   const id = await draftQuote("10");

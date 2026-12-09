@@ -1,3 +1,4 @@
+import { data } from "react-router";
 import { ZodError } from "zod";
 import { UserError } from "./errors";
 
@@ -22,5 +23,18 @@ const runAction = async <T>(fn: () => Promise<T>): Promise<ActionResult<T>> => {
   }
 };
 
-export { runAction };
+// Wraps admin page loaders: no permission / not found becomes a 403/404 response, which app.tsx's
+// error boundary shows as a message inside the app (a thrown UserError would be a raw error page).
+const withUserErrors =
+  <Args, T>(loader: (args: Args) => Promise<T>) =>
+  async (args: Args): Promise<T> => {
+    try {
+      return await loader(args);
+    } catch (error) {
+      if (error instanceof UserError) throw data({ key: error.key }, { status: error.status });
+      throw error;
+    }
+  };
+
+export { runAction, withUserErrors };
 export type { ActionResult };
