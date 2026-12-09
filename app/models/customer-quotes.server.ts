@@ -35,7 +35,7 @@ type CustomerQuote = {
   poNumber: string | null; // M9.3
   paymentTerms: { name: string; depositPct: number | null } | null; // M10.4
   shopName: string; // M12.5: who the staff messages are from
-  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: the last 50, oldest first
+  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: all of them, oldest first
 };
 type CustomerAction = "decline" | "changes";
 
@@ -74,7 +74,8 @@ const listCustomerQuotes = async (
           // M12.4: one line with a choice is enough to know the buyer must choose on the quote page.
           select: { total: true, versionNumber: true, lines: { where: { choice: { not: null } }, select: { id: true }, take: 1 } },
         },
-        messages: { select: { author: true, body: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 50 },
+        // All of them (M12.5): written only while SENT, rate-limited for the buyer.
+        messages: { select: { author: true, body: true, createdAt: true }, orderBy: { createdAt: "asc" } },
       },
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       take: take + 1,
@@ -113,8 +114,7 @@ const listCustomerQuotes = async (
       pdfUrl: linkAlive ? `${link}/pdf` : null,
       shopName: shopRow.name ?? shop,
       messages: quote.messages
-        .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() }))
-        .reverse(),
+        .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() })),
     };
   });
   return { quotes: list, nextCursor };
