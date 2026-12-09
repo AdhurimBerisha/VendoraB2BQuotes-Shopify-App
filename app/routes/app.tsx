@@ -9,7 +9,7 @@ import { createI18n, pickLocale } from "../lib/i18n";
 import { getActor } from "../models/actor.server";
 import { isDegraded } from "../models/health.server";
 import { can } from "../models/permissions";
-import { checkB2b, getShop, missingScopes, upsertShopOnInstall } from "../models/shop.server";
+import { checkB2b, getShop, missingScopes, takeWelcomeBack, upsertShopOnInstall } from "../models/shop.server";
 
 // Records the staff member on every admin page load. Child loaders that need the role call getActor too
 // (the upsert is safe to run twice at once, see staff.server.test.ts).
@@ -19,13 +19,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Backfill for shops installed before afterAuth existed, or if afterAuth failed.
   const shop = await getShop(actor.shop);
   // !shop.name: shops installed before M3.3 get their name for email footers.
-  if (!shop || shop.uninstalledAt || !shop.name) await upsertShopOnInstall(actor.admin, actor.shop);
+  const { reinstalled } =
+    !shop || shop.uninstalledAt || !shop.name ? await upsertShopOnInstall(actor.admin, actor.shop) : { reinstalled: false };
+  // M5.3: shown once after a reinstall that kept the data. Read here, after the upsert above: child loaders
+  // run in parallel with this one and could read the shop before the flag is set.
+  const welcomeBack = reinstalled || shop?.welcomeBack ? await takeWelcomeBack(actor.shop) : false;
   // M5.3: while the shop is flagged, ask again on each load so the banner goes once B2B is back.
   const b2bUnavailable = shop?.b2bUnavailable ? !(await checkB2b(actor.admin, actor.shop)) : false;
 
   return {
     // M5.3 store changes the merchant has to act on.
     storeChanged: { b2bUnavailable, scopesMissing: missingScopes(actor.session.scope).length > 0 },
+    welcomeBack,
     // eslint-disable-next-line no-undef
     apiKey: process.env.SHOPIFY_API_KEY || "",
     // Admin language: ?locale= on the first load, else the staff member's saved locale.
@@ -48,7 +53,7 @@ export default function App() {
 }
 
 function Layout({ data, children }: { data: LayoutData; children: ReactNode }) {
-  const { apiKey, locale, showJobs, showReports, degraded, storeChanged } = data;
+  const { apiKey, locale, showJobs, showReports, degraded, storeChanged, welcomeBack } = data;
   const i18n = useMemo(() => createI18n(locale), [locale]);
 
   return (
@@ -57,6 +62,7 @@ function Layout({ data, children }: { data: LayoutData; children: ReactNode }) {
         <Nav showJobs={showJobs} showReports={showReports} />
         <StoreChangedBanner storeChanged={storeChanged} />
         <DegradedBanner degraded={degraded} />
+        {welcomeBack && <WelcomeBackBanner />}
         {children}
       </I18nextProvider>
     </AppProvider>
@@ -98,6 +104,15 @@ function StoreChangedBanner({ storeChanged }: { storeChanged: { b2bUnavailable: 
     <s-banner tone="critical">
       {storeChanged.b2bUnavailable && <s-paragraph>{t("eligibility.b2bUnavailable")}</s-paragraph>}
       {storeChanged.scopesMissing && <s-paragraph>{t("eligibility.scopesMissing")}</s-paragraph>}
+    </s-banner>
+  );
+}
+
+function WelcomeBackBanner() {
+  const { t } = useTranslation();
+  return (
+    <s-banner tone="success" dismissible>
+      {t("dashboard.welcomeBack")}
     </s-banner>
   );
 }
