@@ -9,7 +9,7 @@ import ErrorBanner from "../components/ErrorBanner";
 import StatusBadge from "../components/StatusBadge";
 import usePollWhile from "../components/usePollWhile";
 import db from "../db.server";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { formatDateTime, localDateString } from "../lib/dates";
 import { downloadFrom } from "../lib/download";
 import { D, type Money, formatMoney } from "../lib/money";
@@ -47,7 +47,7 @@ const orNull = async <T,>(what: string, fn: () => Promise<T>): Promise<T | null>
 const problemsOf = (json: unknown): LineProblem[] => (Array.isArray(json) ? (json as LineProblem[]) : []);
 const percentText = (value: Money | null) => (value === null ? "" : value.toString());
 
-export const loader = async ({ request, params }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request, params }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "quote.view");
   const [quote, shop] = await Promise.all([getQuote(actor.shop, params.id ?? ""), getShop(actor.shop)]);
@@ -246,7 +246,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     },
     termsTemplates: termsTemplates?.map((template) => ({ id: template.id, name: template.name })) ?? null,
   };
-};
+});
 
 // "" → null; otherwise a non-negative decimal.
 const optionalDecimal = (max?: number) =>

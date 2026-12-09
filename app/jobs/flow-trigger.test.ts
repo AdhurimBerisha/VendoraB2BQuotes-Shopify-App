@@ -81,13 +81,14 @@ test("the payload has every trigger field; ordered adds the order", async () => 
   expect(typeof ordered.payload.Total).toBe("number");
   expect(sentTrigger.payload).not.toHaveProperty("order_id");
   expect(sentTrigger.payload).not.toHaveProperty("Decline reason");
+  expect(sentTrigger.payload).not.toHaveProperty("Company location ID");
 });
 
 test("the declined trigger carries the decline reason (M12.1)", async () => {
   const quote = await testQuote(SHOP, { overrides: { status: "DECLINED", declineReason: "PRICE" } });
   const { admin, sent } = flowAdmin();
   await runFlowTrigger({ shop: SHOP, quoteId: quote.id, handle: "vendora-quote-declined" }, async () => admin);
-  expect(sent[0].payload).toMatchObject({ "Decline reason": "PRICE" });
+  expect(sent[0].payload).toMatchObject({ "Decline reason": "PRICE", "Company location ID": "1" });
 });
 
 test("Shopify's userErrors are logged, not retried; a gone quote is skipped", async () => {

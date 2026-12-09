@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { z } from "zod";
 import ErrorBanner from "../components/ErrorBanner";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { UserError } from "../lib/errors";
 import { gid, parseForm } from "../lib/validation";
 import { getActor } from "../models/actor.server";
@@ -15,7 +15,7 @@ import { orB2bLost } from "../models/shop.server";
 import { searchCompanies } from "../shopify/companies.server";
 
 // Choose a company location (B-3: nothing pre-selected; B-4: search instead of a capped list).
-export const loader = async ({ request }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "quote.create");
   const q = new URL(request.url).searchParams.get("q")?.trim().slice(0, 100) ?? "";
@@ -36,7 +36,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     })),
     hasMore: companies.pageInfo.hasNextPage,
   };
-};
+});
 
 const createSchema = z.object({ locationId: gid("CompanyLocation") });
 
