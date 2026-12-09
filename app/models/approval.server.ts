@@ -81,6 +81,12 @@ const submitQuote = async (actor: StaffActor, quoteId: string) => {
     const needsApproval = reasons.length > 0;
     await transition(tx, actor.shop, quoteId, "submit", needsApproval ? "PENDING_APPROVAL" : "APPROVED");
     await tx.quoteVersion.update({ where: { id: version.id }, data: { lockedAt: new Date() } });
+    // A buyer-made quote (storefront, Request again, Flow) has no rep; whoever submits it becomes
+    // its rep, so its emails (approved, viewed, ordered, follow-ups) reach someone.
+    if (quote.assignedToUserId === null && actor.userId !== null) {
+      await tx.quote.update({ where: { id: quoteId }, data: { assignedToUserId: actor.userId } });
+      await audit(tx, actor, quoteId, "quote.assigned", { userId: actor.userId.toString(), name: actor.name });
+    }
     if (needsApproval) {
       const level = firstLevel(reasons);
       await tx.approval.create({ data: { versionId: version.id, reasons, requestedBy: actor.userId, level } });

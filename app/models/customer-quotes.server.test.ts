@@ -223,3 +223,21 @@ test("M10.8: open and past views page 20 at a time, newest first", async () => {
   expect(second.quotes.map((quote) => quote.id)).toEqual([past[0].id]);
   expect(await listCustomerQuotes(SHOP, [company], { view: "open" })).toMatchObject({ quotes: [{ id: open.id }], nextCursor: null });
 });
+
+test("a buyer's own request shows under Open as REQUESTED until sent; staff drafts and Flow drafts stay hidden", async () => {
+  const company = "gid://shopify/Company/811";
+  const created = async (status: string, source: string) => {
+    const quote = await testQuote(SHOP, { overrides: { status, companyId: company } });
+    await db.auditEvent.create({ data: { shop: SHOP, quoteId: quote.id, actorType: "CUSTOMER", action: "quote.created", data: { source } } });
+    return quote;
+  };
+  const fromButton = await created("DRAFT", "storefront_button");
+  const again = await created("PENDING_APPROVAL", "customer_again");
+  await created("DRAFT", "flow");
+  await testQuote(SHOP, { overrides: { status: "DRAFT", companyId: company } }); // staff's own
+
+  const { quotes } = await listCustomerQuotes(SHOP, [company], { view: "open" });
+  expect(quotes.map((quote) => quote.id).sort()).toEqual([fromButton.id, again.id].sort());
+  expect(quotes.every((quote) => quote.status === "REQUESTED" && quote.pdfUrl === null)).toBe(true);
+  expect((await listCustomerQuotes(SHOP, [company], { view: "past" })).quotes).toEqual([]);
+});

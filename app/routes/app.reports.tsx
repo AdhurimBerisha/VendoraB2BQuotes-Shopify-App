@@ -3,6 +3,7 @@ import { Form, useLoaderData } from "react-router";
 import { z } from "zod";
 import { useTranslation } from "react-i18next";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import { withUserErrors } from "../lib/action.server";
 import { addDaysEndOfDay, endOfLocalDay, localDateString, zonedToUtc } from "../lib/dates";
 import { formatMoney } from "../lib/money";
 import { getActor } from "../models/actor.server";
@@ -27,7 +28,7 @@ const DEFAULT_DAYS = 90;
 
 // M10.9: quote results for a period, every rep's numbers, so managers and owners only (like the
 // full CSV export).
-export const loader = async ({ request }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "export.all");
   const shop = await getShop(actor.shop);
@@ -77,7 +78,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     moreCompanies: Math.max(0, report.byCompany.length - TOP_COMPANIES),
     byReason: report.byReason.map((row) => ({ reason: row.key ?? "NONE", count: row.sent, quoted: formatMoney(row.quoted, currency, actor.locale) })),
   };
-};
+});
 
 type RowView = ReturnType<typeof useLoaderData<typeof loader>>["total"];
 

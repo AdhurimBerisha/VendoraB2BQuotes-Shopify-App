@@ -5,6 +5,11 @@
   "errors": {
     "notFound": "We couldn't find that.",
     "forbidden": "You don't have permission to do that.",
+    "pageForbiddenTitle": "No access to this page",
+    "pageForbidden": "Your role doesn't include this page. If you need it, ask the store owner to change your role in Settings.",
+    "pageNotFoundTitle": "Page not found",
+    "pageNotFound": "We couldn't find this page. It may have been deleted, or the link is wrong.",
+    "backToDashboard": "Back to the dashboard",
     "conflict": "Something changed while you were working. Reload and try again.",
     "invalidInput": "Please check these fields: {{fields}}",
     "unexpected": "Something went wrong. Error id: {{id}}"
