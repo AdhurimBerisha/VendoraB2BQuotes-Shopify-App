@@ -10,7 +10,10 @@
 
   // Empty cart on a product page: quote the variant and quantity picked in the theme's product form.
   const productOnPage = (block) => {
-    const productForm = document.querySelector('form[action*="/cart/add"]');
+    // Themes can have more than one cart form (Dawn's first is the installments form, without a
+    // quantity), so take the one with a quantity field.
+    const forms = [...document.querySelectorAll('form[action*="/cart/add"]')];
+    const productForm = forms.find((form) => form.elements.namedItem("quantity")) || forms[0] || null;
     const field = (name) => (productForm && productForm.elements.namedItem(name)) || null;
     const variantId = Number((field("id") && field("id").value) || block.dataset.variantId);
     const quantity = Math.max(1, Number(field("quantity") && field("quantity").value) || 1);
@@ -35,7 +38,9 @@
         status.textContent = block.dataset.msgEmpty;
         return;
       }
-      const response = await fetch("/apps/vendora/quote-request", {
+      // The proxy path is per store (merchants can customize it), so it comes from the block setting.
+      const proxyPath = (block.dataset.proxyPath || "/apps/vendora").replace(/\/+$/, "");
+      const response = await fetch(`${proxyPath}/quote-request`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({

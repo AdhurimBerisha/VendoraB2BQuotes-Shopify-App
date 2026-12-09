@@ -1,11 +1,25 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
+import type { Prisma } from "@prisma/client";
 import db from "../db.server";
 import { ConflictError, ForbiddenError, NotFoundError, UserError } from "../lib/errors";
 import { D } from "../lib/money";
 import { fakeShopify } from "../test/fake-shopify";
 import { staff, testQuote, testShop } from "../test/factories";
 import { redactShop } from "./privacy.server";
-import { createQuote, getQuote, setPoNumber, transition } from "./quote.server";
+import {
+  assignQuote,
+  bulkQuoteAction,
+  createQuote,
+  getQuote,
+  listFiltersSchema,
+  listQuotes,
+  locationTerms,
+  savePaymentTerms,
+  setPoNumber,
+  transition,
+  viewFilters,
+  viewQuery,
+} from "./quote.server";
 import { saveDraftLines } from "./version.server";
 
 let SHOP: string;
@@ -188,6 +202,79 @@ test("lines are priced from Shopify: price break, title, problems", async () => 
     ["Product 4", "5.00", "35.00", ["QTY_NOT_INCREMENT", "OUT_OF_STOCK"]],
     ["Product 5", "7.00", "7.00", ["PRODUCT_NOT_ACTIVE", "CURRENCY_MISMATCH"]],
   ]);
+  // M12.3: Shopify's breaks are stored with the line, so the quoted unit price can be shown and sent.
+  expect(lines[0].priceBreaks).toEqual([
+    { minimumQuantity: 10, price: "45" },
+    { minimumQuantity: 20, price: "40" },
+  ]);
+  expect(lines[0].ownPriceBreaks).toBe(false);
+  expect(lines[1].priceBreaks).toBeNull();
+});
+
+test("M12.3: own price breaks replace Shopify's; an override drops Shopify's", async () => {
+  const priced = fakeShopify({
+    variants: {
+      "gid://shopify/ProductVariant/3": { price: "50.00", priceBreaks: [{ minimumQuantity: 10, price: "45.00" }] },
+    },
+  });
+  const { id } = await createQuote(staff(SHOP, priced.admin), { locationId: "gid://shopify/CompanyLocation/1" });
+
+  await saveDraftLines(
+    staff(SHOP, priced.admin),
+    id,
+    0,
+    [{ ...line(3, 25), priceBreaks: [{ minimumQuantity: 20, price: D("38") }, { minimumQuantity: 5, price: D("44") }] }],
+    null,
+  );
+  let [saved] = (await getQuote(SHOP, id)).currentVersion!.lines;
+  expect(saved.lineTotal.toFixed(2)).toBe("950.00"); // 25 × 38
+  expect(saved.priceBreaks).toEqual([
+    { minimumQuantity: 5, price: "44" },
+    { minimumQuantity: 20, price: "38" },
+  ]);
+  expect(saved.ownPriceBreaks).toBe(true);
+
+  await saveDraftLines(staff(SHOP, priced.admin), id, 1, [{ ...line(3, 25), overridePrice: D("48") }], null);
+  [saved] = (await getQuote(SHOP, id)).currentVersion!.lines;
+  expect(saved.lineTotal.toFixed(2)).toBe("1200.00"); // 25 × 48, Shopify's 45 break not applied
+  expect(saved.priceBreaks).toBeNull();
+});
+
+test("M12.4: line types are stored, the default choice is selected, totals count only chosen lines", async () => {
+  const { id } = await createQuote(actor(), { locationId: "gid://shopify/CompanyLocation/1" });
+
+  await saveDraftLines(
+    actor(),
+    id,
+    0,
+    [
+      line(1, 3), // required: 30.00
+      { ...line(2, 1), choice: "OPTIONAL" }, // 25.50, out until the buyer picks it
+      { custom: { title: "Standard freight", price: D("5") }, quantity: 1, choice: "A" }, // first of A: in
+      { custom: { title: "Express freight", price: D("15") }, quantity: 1, choice: "A" },
+    ],
+    null,
+  );
+
+  const version = (await getQuote(SHOP, id)).currentVersion!;
+  expect(version.lines.map((l) => [l.choice, l.selected])).toEqual([
+    [null, true],
+    ["OPTIONAL", false],
+    ["A", true],
+    ["A", false],
+  ]);
+  expect(version.total.toFixed(2)).toBe("35.00"); // 30.00 + 5.00
+  expect(version.listTotal.toFixed(2)).toBe("35.00");
+});
+
+test("M12.4: a group of one line, or only optional lines, is refused", async () => {
+  const { id } = await createQuote(actor(), { locationId: "gid://shopify/CompanyLocation/1" });
+  await expect(saveDraftLines(actor(), id, 0, [line(1, 1), { ...line(2, 1), choice: "B" }], null)).rejects.toMatchObject({
+    key: "quote.errors.groupTooSmall",
+  });
+  await expect(saveDraftLines(actor(), id, 0, [{ ...line(1, 1), choice: "OPTIONAL" }], null)).rejects.toMatchObject({
+    key: "quote.errors.allOptional",
+  });
 });
 
 test("a deleted variant is rejected and nothing is saved", async () => {
@@ -232,3 +319,157 @@ test("M9.3: the PO number goes on the quote and only the PO number on its draft 
   await expect(setPoNumber(actor(), quote.id, "PO-78")).rejects.toBeInstanceOf(ConflictError);
 });
 
+test("M10.4: a new quote starts with the company location's terms and deposit", async () => {
+  const withTerms = fakeShopify({
+    location: {
+      id: "gid://shopify/CompanyLocation/3",
+      name: "Main",
+      currency: "USD",
+      company: { id: "gid://shopify/Company/3", name: "Termed Co", mainContact: { id: "gid://shopify/CompanyContact/3", customer: null } },
+      buyerExperienceConfiguration: {
+        paymentTermsTemplate: { id: "gid://shopify/PaymentTermsTemplate/4", name: "Net 30" },
+        deposit: { percentage: 25.4 },
+      },
+    },
+  });
+  const quote = await createQuote(staff(SHOP, withTerms.admin), { locationId: "gid://shopify/CompanyLocation/3" });
+  expect(quote).toMatchObject({ paymentTermsTemplateId: "gid://shopify/PaymentTermsTemplate/4", paymentTermsName: "Net 30", depositPct: 25 });
+
+  // No terms on the location: no terms, and a deposit without terms is ignored.
+  expect(locationTerms({ buyerExperienceConfiguration: { paymentTermsTemplate: null, deposit: { percentage: 30 } } })).toEqual({
+    paymentTermsTemplateId: null,
+    paymentTermsName: null,
+    depositPct: null,
+  });
+  expect(locationTerms({})).toMatchObject({ paymentTermsTemplateId: null });
+});
+
+test("M10.4: payment terms are saved on a draft, checked, and audited", async () => {
+  const quote = await testQuote(SHOP);
+  await savePaymentTerms(actor(), quote.id, { templateId: "gid://shopify/PaymentTermsTemplate/4", depositPct: 30 });
+  expect(await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).toMatchObject({
+    paymentTermsTemplateId: "gid://shopify/PaymentTermsTemplate/4",
+    paymentTermsName: "Net 30",
+    depositPct: 30,
+  });
+  const event = await db.auditEvent.findFirstOrThrow({ where: { quoteId: quote.id, action: "quote.payment_terms_set" } });
+  expect(event.data).toMatchObject({ paymentTermsName: "Net 30", depositPct: 30 });
+
+  const save = (templateId: string | null, depositPct: number | null) => savePaymentTerms(actor(), quote.id, { templateId, depositPct });
+  await expect(save(null, 30)).rejects.toMatchObject({ key: "quote.errors.depositNeedsTerms" });
+  await expect(save("gid://shopify/PaymentTermsTemplate/4", 100)).rejects.toMatchObject({ key: "quote.errors.depositRange" });
+  await expect(save("gid://shopify/PaymentTermsTemplate/4", 2.5)).rejects.toMatchObject({ key: "quote.errors.depositRange" });
+  await expect(save("gid://shopify/PaymentTermsTemplate/7", null)).rejects.toMatchObject({ key: "quote.errors.unknownTerms" }); // FIXED isn't offered
+  await expect(save("gid://shopify/PaymentTermsTemplate/999", null)).rejects.toBeInstanceOf(UserError);
+
+  await save(null, null); // back to Shopify's default
+  expect(await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).toMatchObject({ paymentTermsTemplateId: null, depositPct: null });
+
+  // Back to "no terms" is refused once a draft order has them: Shopify would keep them.
+  const synced = await testQuote(SHOP, {
+    overrides: { draftOrderId: "gid://shopify/DraftOrder/1", paymentTermsTemplateId: "gid://shopify/PaymentTermsTemplate/4", paymentTermsName: "Net 30" },
+  });
+  await expect(savePaymentTerms(actor(), synced.id, { templateId: null, depositPct: null })).rejects.toMatchObject({
+    key: "quote.errors.termsCantBeRemoved",
+  });
+  await savePaymentTerms(actor(), synced.id, { templateId: "gid://shopify/PaymentTermsTemplate/1", depositPct: null }); // other terms: fine
+
+  const sent = await testQuote(SHOP, { overrides: { status: "SENT" } });
+  await expect(savePaymentTerms(actor(), sent.id, { templateId: null, depositPct: null })).rejects.toBeInstanceOf(ConflictError);
+});
+
+
+// M10.6: the list's view filters (built-in views; saved views are the same query strings).
+test("view filters: mine, needs my action, expiring this week, sent not opened", async () => {
+  const shop = (await testShop({ timezone: "America/New_York" })).id;
+  const now = new Date("2026-11-28T15:00:00Z");
+  const day = (n: number) => new Date(now.getTime() + n * 86_400_000);
+  const make = async (name: string, overrides: Partial<Prisma.QuoteUncheckedCreateInput>) => {
+    const quote = await testQuote(shop, { overrides });
+    return [name, quote] as const;
+  };
+  const quotes = Object.fromEntries(
+    await Promise.all([
+      make("sentMine", { status: "SENT", assignedToUserId: 1n, expiresAt: day(2) }),
+      make("sentViewed", { status: "SENT", assignedToUserId: 2n, expiresAt: day(20) }),
+      make("pendingOther", { status: "PENDING_APPROVAL", assignedToUserId: 2n }),
+      make("pendingOwn", { status: "PENDING_APPROVAL", assignedToUserId: 1n }),
+      make("approvedMine", { status: "APPROVED", assignedToUserId: 1n }),
+      make("attentionMine", { status: "DRAFT", assignedToUserId: 1n, attention: [{ code: "SYNC_FAILED", at: "" }] }),
+      make("draftMine", { status: "DRAFT", assignedToUserId: 1n }),
+    ]),
+  );
+  const approval = (name: string, requestedBy: bigint) =>
+    db.approval.create({ data: { versionId: quotes[name].currentVersionId!, reasons: [], requestedBy } });
+  await approval("pendingOther", 2n);
+  await approval("pendingOwn", 1n);
+  const event = (name: string, action: string, at: Date) =>
+    db.auditEvent.create({ data: { shop, quoteId: quotes[name].id, actorType: "STAFF", action, createdAt: at } });
+  await event("sentMine", "quote.viewed", day(-5)); // before the send: doesn't count
+  await event("sentMine", "quote.sent", day(-3));
+  await event("sentViewed", "quote.sent", day(-3));
+  await event("sentViewed", "quote.viewed", day(-1));
+
+  const dbShop = await db.shop.findUniqueOrThrow({ where: { id: shop } });
+  const names = async (query: string, who = staff(shop, shopify.admin)) => {
+    const and = await viewFilters(who, listFiltersSchema.parse(Object.fromEntries(new URLSearchParams(query))), dbShop, now);
+    const { quotes: rows } = await listQuotes(shop, { and });
+    return Object.keys(quotes).filter((name) => rows.some((row) => row.id === quotes[name].id)).sort();
+  };
+
+  expect(await names("assigned=me")).toEqual(["approvedMine", "attentionMine", "draftMine", "pendingOwn", "sentMine"]);
+  expect(await names("action=me")).toEqual(["approvedMine", "attentionMine", "pendingOther"]);
+  // A rep can't approve: only their own ready-to-send and attention quotes.
+  expect(await names("action=me", staff(shop, shopify.admin, "REP"))).toEqual(["approvedMine", "attentionMine"]);
+  expect(await names("expiring=7")).toEqual(["sentMine"]);
+  expect(await names("notViewed=1")).toEqual(["sentMine"]);
+  expect(await names("assigned=me&notViewed=1")).toEqual(["sentMine"]);
+  await redactShop(shop);
+});
+
+test("viewQuery keeps only view filters, in a fixed order", () => {
+  expect(viewQuery(new URLSearchParams("cursor=abc&notViewed=1&status=SENT&q=acme&prev=first"))).toBe(
+    "q=acme&status=SENT&notViewed=1",
+  );
+  expect(viewQuery(new URLSearchParams("status=BOGUS&expiring=500"))).toBe("");
+  expect(viewQuery(new URLSearchParams(""))).toBe("");
+});
+
+test("M10.7: bulk actions run each quote through its own function and count what was skipped", async () => {
+  await db.staffMember.createMany({
+    data: [
+      { shop: SHOP, shopifyUserId: 7n, displayName: "Rep Seven", role: "REP" },
+      { shop: SHOP, shopifyUserId: 8n, displayName: "Viewer Eight", role: "VIEWER" },
+    ],
+  });
+  const draft = await testQuote(SHOP);
+  const ordered = await testQuote(SHOP, { overrides: { status: "ORDERED" } });
+  const ids = [draft.id, ordered.id, "not-a-quote"];
+
+  // Reassign works in any status; an unknown id is skipped as not found.
+  expect(await bulkQuoteAction(actor(), ids, { op: "assign", userId: 7n })).toEqual({
+    done: 2,
+    skipped: [{ key: "errors.notFound", count: 1 }],
+  });
+  expect((await getQuote(SHOP, ordered.id)).assignedToUserId).toBe(7n);
+  await expect(assignQuote(actor(), draft.id, 8n)).rejects.toThrow("quote.errors.cantAssign");
+
+  // Expiry only moves on open quotes.
+  expect(await bulkQuoteAction(actor(), [draft.id, ordered.id], { op: "extend", days: 10 })).toEqual({
+    done: 1,
+    skipped: [{ key: "quote.errors.invalidTransition", count: 1 }],
+  });
+  expect((await getQuote(SHOP, draft.id)).expiresAt!.getTime()).toBeGreaterThan(Date.now() + 9 * 86_400_000);
+
+  // A rep may cancel only their own quotes (draft is assigned to 7n now, the rep below is 9n).
+  const rep = staff(SHOP, shopify.admin, "REP", 9n);
+  expect(await bulkQuoteAction(rep, [draft.id], { op: "cancel" })).toEqual({
+    done: 0,
+    skipped: [{ key: "errors.forbidden", count: 1 }],
+  });
+  expect(await bulkQuoteAction(actor(), [draft.id, ordered.id], { op: "cancel" })).toEqual({
+    done: 1,
+    skipped: [{ key: "quote.errors.invalidTransition", count: 1 }],
+  });
+  expect((await getQuote(SHOP, draft.id)).status).toBe("CANCELLED");
+});

@@ -6,6 +6,7 @@ import { localDateString } from "../lib/dates";
 import { NotFoundError } from "../lib/errors";
 import { createI18n } from "../lib/i18n";
 import { type Money, formatMoney } from "../lib/money";
+import { breaksLabel, quotedUnitPrice } from "./pricing";
 import { QuoteDocument } from "../pdf/QuoteDocument";
 import { registerFonts } from "../pdf/fonts";
 import { getCompanyLocation, getContact } from "../shopify/companies.server";
@@ -49,6 +50,12 @@ const loadQuotePdfData = async (
     issuedAt: localDateString(version.lockedAt ?? version.createdAt, settings.timezone),
     expiresAt: quote.expiresAt ? localDateString(quote.expiresAt, settings.timezone) : null,
     poNumber: quote.poNumber,
+    // M10.4: e.g. "Payment terms: Net 30 · 30 % deposit at checkout"; null without terms.
+    paymentTerms: quote.paymentTermsName
+      ? quote.depositPct
+        ? i18n.t("pdf.paymentTermsDeposit", { terms: quote.paymentTermsName, pct: quote.depositPct })
+        : i18n.t("pdf.paymentTerms", { terms: quote.paymentTermsName })
+      : null,
     shopName: info.name,
     // Checked again here: a stored value from before the check, or written another way, isn't fetched.
     logoUrl: settings.logoUrl && isAllowedLogoUrl(settings.logoUrl) ? settings.logoUrl : null,
@@ -64,13 +71,17 @@ const loadQuotePdfData = async (
       sku: line.sku ?? "",
       title: line.titleSnapshot,
       quantity: line.quantity,
-      unitPrice: money(line.overridePrice ?? line.catalogPrice),
+      unitPrice: money(quotedUnitPrice(line)),
+      priceBreaks: breaksLabel(line.priceBreaks, money), // M12.3
+      choice: line.choice, // M12.4: null = required, OPTIONAL or a group letter
+      selected: line.selected,
       discount: line.discountPct && !line.discountPct.isZero() ? `${line.discountPct.toString()} %` : "",
       lineTotal: money(line.lineTotal),
     })),
     listTotal: money(version.listTotal),
     discountTotal: money(version.discountTotal),
     total: money(version.total),
+    hasChoices: version.lines.some((line) => line.choice !== null),
     note: version.note,
   };
 };

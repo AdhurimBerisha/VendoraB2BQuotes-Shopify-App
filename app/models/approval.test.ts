@@ -5,7 +5,9 @@ import {
   DEFAULT_RULES,
   approvalReasons,
   approvalRulesSchema,
+  mayDecide,
   parseRules,
+  rulesFor,
   rulesFromForm,
 } from "./approval";
 
@@ -75,10 +77,57 @@ test("settings form: limits, the empty add-row, switches", () => {
   ]);
   expect(rulesFromForm(form)).toEqual({
     maxDiscountPct: 12.5,
+    minMarginPct: null,
     maxTotalByCurrency: { USD: 5000, CAD: 6750.5 },
     alwaysRequire: false,
     requireDifferentApprover: true,
+    ownerMaxDiscountPct: null,
+    ownerMaxTotalByCurrency: {},
   });
+});
+
+// M11.1
+test("owner level: its own discount and per-currency total; a currency without a total has no owner check", () => {
+  const owner = { maxDiscountPct: 15, maxTotalByCurrency: { USD: 1000 }, ownerMaxDiscountPct: 25, ownerMaxTotalByCurrency: { USD: 5000 } };
+  expect(codes(owner, "20", "500", "USD")).toEqual(["DISCOUNT_OVER"]);
+  expect(codes(owner, "30", "500", "USD")).toEqual(["DISCOUNT_OVER", "OWNER_DISCOUNT_OVER"]);
+  expect(codes(owner, "0", "6000", "USD")).toEqual(["TOTAL_OVER", "OWNER_TOTAL_OVER"]);
+  expect(codes({ ...owner, maxTotalByCurrency: { CAD: 1 } }, "0", "6000", "CAD")).toEqual(["TOTAL_OVER"]);
+});
+
+test("a member's own discount limit replaces the shop's, the owner level stays", () => {
+  const shop = rules({ maxDiscountPct: 15, maxTotalByCurrency: { USD: 1000 }, ownerMaxDiscountPct: 25 });
+  const reasons = (pct: string, memberLimit: number | null) =>
+    approvalReasons({ effectiveDiscountPct: D(pct), total: D(100) }, rulesFor(shop, memberLimit), "USD").map((r) => r.code);
+  expect(reasons("20", null)).toEqual(["DISCOUNT_OVER"]);
+  expect(reasons("20", 22)).toEqual([]);
+  expect(reasons("10", 5)).toEqual(["DISCOUNT_OVER"]);
+  expect(reasons("30", 40)).toEqual(["OWNER_DISCOUNT_OVER"]);
+});
+
+test("mayDecide: level 2 needs an owner; requester and first approver are out when the rule is on", () => {
+  const manager = { userId: 2n, canApprove: true, canApproveOwner: false, requireDifferentApprover: true };
+  const owner = { userId: 3n, canApprove: true, canApproveOwner: true, requireDifferentApprover: true };
+  const level1 = { level: 1, requestedBy: 1n, previousApprover: null };
+  const level2 = { level: 2, requestedBy: 1n, previousApprover: 2n };
+  expect(mayDecide(level1, manager)).toBe("ok");
+  expect(mayDecide(level2, manager)).toBe("forbidden");
+  expect(mayDecide(level2, owner)).toBe("ok");
+  expect(mayDecide({ ...level2, previousApprover: 3n }, owner)).toBe("self");
+  expect(mayDecide({ ...level2, requestedBy: 3n }, owner)).toBe("self");
+  expect(mayDecide({ ...level2, previousApprover: 3n }, { ...owner, requireDifferentApprover: false })).toBe("ok");
+});
+
+test("settings form: owner limits", () => {
+  const form = settingsForm([
+    ["maxDiscountPct", ""],
+    ["ownerMaxDiscountPct", "30"],
+    ["ownerCurrency", "usd"], ["ownerMaxTotal", "20000"],
+    ["ownerCurrency", ""], ["ownerMaxTotal", ""],
+  ]);
+  expect(rulesFromForm(form)).toMatchObject({ ownerMaxDiscountPct: 30, ownerMaxTotalByCurrency: { USD: 20000 } });
+  expect(rulesFromForm(settingsForm([["maxDiscountPct", ""]]))).toMatchObject({ ownerMaxDiscountPct: null, ownerMaxTotalByCurrency: {} });
+  expect(parseRules({ maxDiscountPct: 10 })).toMatchObject({ ownerMaxDiscountPct: null, ownerMaxTotalByCurrency: {} });
 });
 
 test("settings form: empty discount means no limit", () => {
@@ -90,4 +139,27 @@ test("settings form: a half-filled currency row is rejected when saved", () => {
   const currencyOnly = rulesFromForm(settingsForm([["maxDiscountPct", ""], ["currency", "EUR"], ["maxTotal", ""]]));
   expect(approvalRulesSchema.safeParse(amountOnly).success).toBe(false);
   expect(approvalRulesSchema.safeParse(currencyOnly).success).toBe(false);
+});
+
+// M10.2
+test("margin rule: below the minimum needs approval; unknown margin or no rule doesn't", () => {
+  const margin = (minMarginPct: number | null, marginPct: string | null) =>
+    approvalReasons(
+      { effectiveDiscountPct: D(0), total: D(100) },
+      rules({ minMarginPct, maxTotalByCurrency: { USD: 1000 } }),
+      "USD",
+      marginPct === null ? null : D(marginPct),
+    );
+  // The detail is the limit, not the margin: reasons are shown to staff who may not see costs.
+  expect(margin(20, "15.0")).toEqual([{ code: "MARGIN_UNDER", detail: "20%" }]);
+  expect(margin(20, "20.0")).toEqual([]);
+  expect(margin(20, "25.0")).toEqual([]);
+  expect(margin(20, null)).toEqual([]);
+  expect(margin(null, "1.0")).toEqual([]);
+});
+
+test("margin rule: stored rules without it parse to off; the settings form reads it", () => {
+  expect(parseRules({ maxDiscountPct: 10 }).minMarginPct).toBeNull();
+  expect(rulesFromForm(settingsForm([["maxDiscountPct", ""], ["minMarginPct", "22.5"]])).minMarginPct).toBe(22.5);
+  expect(rulesFromForm(settingsForm([["maxDiscountPct", ""], ["minMarginPct", ""]])).minMarginPct).toBeNull();
 });

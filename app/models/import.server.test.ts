@@ -132,6 +132,16 @@ test("header aliases (Item Code;Qty) work", async () => {
   expect(lines).toEqual([{ variantId: HYD, quantity: 4, overridePrice: null, discountPct: null }]);
 });
 
+test("M12.2: pasted spreadsheet rows (tabs, no header) are read by position from row 1", () => {
+  const rows = parseCsv("SNOW-MIN-01\t3\t12,5\nSNOW-HYD-01\t2\t\t5%\n");
+  expect(rows).toEqual([
+    { row: 1, sku: "SNOW-MIN-01", quantity: "3", price: "12,5", discount: "" },
+    { row: 2, sku: "SNOW-HYD-01", quantity: "2", price: "", discount: "5" },
+  ]);
+  // A pasted header row still maps by name.
+  expect(parseCsv("SKU\tQty\nSNOW-HYD-01\t4\n")).toEqual([{ row: 2, sku: "SNOW-HYD-01", quantity: "4", price: "", discount: "" }]);
+});
+
 test("a missing quantity column is rejected", () => {
   expect(() => parseCsv("sku,price\nSNOW-MIN-01,1\n")).toThrow(new UserError("import.errors.missingColumns"));
 });

@@ -119,7 +119,12 @@ export default function Help() {
               <li>
                 Press <Ui>Add products</Ui>. Each line starts at the company&apos;s catalog price. Change the quantity,
                 or set <Ui>Your price</Ui> or a <Ui>Discount</Ui> % on a line. A quote discount applies to the whole
-                quote.
+                quote. The <Ui>Price breaks</Ui> button on a line adds lower prices for larger quantities (for example
+                10 or more at $9). The buyer sees them on the quote, and the draft order gets the price for the quoted
+                quantity. A line&apos;s <Ui>Line type</Ui> makes it <Ui>Optional</Ui> (the buyer may add it) or puts it in
+                an <Ui>Alternative</Ui> group (the buyer takes one line of the group). The buyer chooses on the quote page
+                before accepting, and the draft order gets only the chosen lines. Approval rules check the buyer&apos;s worst possible
+                choice (highest discount and total, lowest margin).
               </li>
               <li>
                 Press <Ui>Save lines</Ui>. The totals update when you save.
@@ -129,6 +134,26 @@ export default function Help() {
                 a manager (see <a href="#approvals">Approvals</a>).
               </li>
             </ol>
+            <div className={styles.tip}>
+              <strong>Margin</strong>Vendora reads each product&apos;s <Ui>Cost per item</Ui> from Shopify and shows
+              the cost and margin per line and for the quote. You can also enter a cost for a custom item. Only staff
+              whose Shopify account may view product costs see them, and they never appear on the PDF, the quote link,
+              the customer account page or emails. Margins are shown for quotes in your store&apos;s currency only,
+              because Shopify keeps costs in that currency.
+            </div>
+            <div className={styles.tip}>
+              <strong>Payment terms</strong>A new quote starts with the company location&apos;s payment terms and
+              deposit from Shopify. While the quote is a draft you can pick other terms (due on receipt, on fulfillment,
+              or Net 7 to Net 90) and a deposit the buyer pays at checkout. They go to the draft order and appear on the
+              PDF, the quote link and the customer account page.
+            </div>
+            <div className={styles.tip}>
+              <strong>The quote list</strong>The <Ui>Next</Ui> column says what happens next on each quote: it needs
+              your approval, it&apos;s ready to send, the buyer opened it, it hasn&apos;t been opened yet, or it expires
+              soon. The buttons above the list are views: <Ui>My quotes</Ui>, <Ui>Needs my action</Ui>,{" "}
+              <Ui>Expiring this week</Ui> and <Ui>Sent, not opened</Ui>. Search or filter, then press{" "}
+              <Ui>Save view</Ui> to keep it as your own button. <Ui>Export CSV</Ui> exports what the list shows.
+            </div>
             <div className={styles.tip}>
               <strong>Versions</strong>A submitted version is locked. To change it, use <Ui>Revise (new version)</Ui>.
               Vendora keeps every version with its own PDF and shows what changed.
@@ -143,7 +168,9 @@ export default function Help() {
           <Section id="csv">
             <h2>Importing a CSV file</h2>
             <p>
-              On a quote, <Ui>Import CSV</Ui> adds many lines at once. <Ui>Download template</Ui> gives you a ready file.
+              On a quote, <Ui>Import lines</Ui> adds many lines at once. <Ui>Download template</Ui> gives you a ready file.
+              You can also copy the cells from a spreadsheet and paste them in <Ui>Or paste rows from a spreadsheet</Ui>:
+              SKU, then quantity, then price and discount. A header row is optional.
             </p>
             <div className={styles.tableWrap}>
               <table>
@@ -201,6 +228,10 @@ export default function Help() {
             </p>
             <ul>
               <li>Its discount, compared with the catalog total, is above the maximum discount.</li>
+              <li>
+                Its margin is below the minimum margin (if you set one). Only quotes in your store&apos;s currency are
+                checked, and lines without a cost don&apos;t count.
+              </li>
               <li>Its total is above the maximum for its currency. A currency without a limit always needs approval.</li>
               <li>
                 <Ui>Always require approval</Ui> is on.
@@ -236,6 +267,12 @@ export default function Help() {
               <li>
                 The draft order follows the quote: a new approved version updates it. Don&apos;t edit it in Shopify. If
                 you do, Vendora asks which version to keep.
+              </li>
+              <li>
+                While a quote is sent, <Ui>Messages</Ui> on the quote page is a thread with the buyer. What you write
+                reaches them in an email from your store (Shopify&apos;s invoice email, with a link to reply); the buyer
+                answers on the quote link or the customer account page, and the rep gets an email. A buyer&apos;s{" "}
+                <Ui>Request changes</Ui> shows in the thread too.
               </li>
               <li>
                 <Ui>Reserve stock while a quote is open</Ui> (in <Ui>Settings → General</Ui>) makes draft orders hold the

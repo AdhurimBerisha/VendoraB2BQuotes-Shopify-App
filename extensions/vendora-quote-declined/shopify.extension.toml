@@ -39,3 +39,13 @@ description = "The buyer declined a Vendora quote."
   type = "single_line_text_field"
   key = "PO number"
   description = "The buyer's purchase order number; empty if none."
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Decline reason"
+  description = "Why the buyer declined: PRICE, LEAD_TIME, WENT_ELSEWHERE, NO_LONGER_NEEDED or OTHER; empty if not given."
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Company location ID"
+  description = "The company location the quote was for, for example 123456789 (use it in Vendora's Create quote action)."

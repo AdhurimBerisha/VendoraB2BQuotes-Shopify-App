@@ -1,6 +1,6 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { Outlet, useLoaderData, useRouteError } from "react-router";
-import { useMemo } from "react";
+import { Outlet, isRouteErrorResponse, useLoaderData, useRouteError, useRouteLoaderData } from "react-router";
+import { type ReactNode, useMemo } from "react";
 import { I18nextProvider, useTranslation } from "react-i18next";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
@@ -31,33 +31,58 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     // Admin language: ?locale= on the first load, else the staff member's saved locale.
     locale: pickLocale(new URL(request.url).searchParams.get("locale") ?? actor.locale),
     showJobs: can(actor, "jobs.retry"),
+    showReports: can(actor, "export.all"), // M10.9
     // M4.2 degraded mode: nothing is blocked, jobs keep retrying; staff just know why it's slow.
     degraded: { shopify: isDegraded("shopify"), email: isDegraded("email") },
   };
 };
 
+type LayoutData = Awaited<ReturnType<typeof loader>>;
+
 export default function App() {
-  const { apiKey, locale, showJobs, degraded, storeChanged } = useLoaderData<typeof loader>();
+  return (
+    <Layout data={useLoaderData<typeof loader>()}>
+      <Outlet />
+    </Layout>
+  );
+}
+
+function Layout({ data, children }: { data: LayoutData; children: ReactNode }) {
+  const { apiKey, locale, showJobs, showReports, degraded, storeChanged } = data;
   const i18n = useMemo(() => createI18n(locale), [locale]);
 
   return (
     <AppProvider apiKey={apiKey}>
       <I18nextProvider i18n={i18n}>
-        <Nav showJobs={showJobs} />
+        <Nav showJobs={showJobs} showReports={showReports} />
         <StoreChangedBanner storeChanged={storeChanged} />
         <DegradedBanner degraded={degraded} />
-        <Outlet />
+        {children}
       </I18nextProvider>
     </AppProvider>
   );
 }
 
-function Nav({ showJobs }: { showJobs: boolean }) {
+// A page the staff member's role may not open (typed URL) or a quote that doesn't exist: say so, keep the app around it.
+function PageUnavailable({ status }: { status: number }) {
+  const { t } = useTranslation();
+  return (
+    <s-page heading={t(status === 403 ? "errors.pageForbiddenTitle" : "errors.pageNotFoundTitle")}>
+      <s-section>
+        <s-paragraph>{t(status === 403 ? "errors.pageForbidden" : "errors.pageNotFound")}</s-paragraph>
+        <s-link href="/app">{t("errors.backToDashboard")}</s-link>
+      </s-section>
+    </s-page>
+  );
+}
+
+function Nav({ showJobs, showReports }: { showJobs: boolean; showReports: boolean }) {
   const { t } = useTranslation();
   return (
     <s-app-nav>
       <s-link href="/app">{t("nav.dashboard")}</s-link>
       <s-link href="/app/quotes">{t("nav.quotes")}</s-link>
+      {showReports && <s-link href="/app/reports">{t("nav.reports")}</s-link>}
       {showJobs && <s-link href="/app/jobs">{t("nav.jobs")}</s-link>}
       <s-link href="/app/settings">{t("nav.settings")}</s-link>
       <s-link href="/app/help">{t("nav.help")}</s-link>
@@ -89,8 +114,18 @@ function DegradedBanner({ degraded }: { degraded: { shopify: boolean; email: boo
 }
 
 // Shopify needs React Router to catch some thrown responses, so that their headers are included in the response.
+// 403/404 from a page loader (withUserErrors) render inside the app; everything else as before.
 export function ErrorBoundary() {
-  return boundary.error(useRouteError());
+  const error = useRouteError();
+  const layout = useRouteLoaderData<typeof loader>("routes/app");
+  if (layout && isRouteErrorResponse(error) && (error.status === 403 || error.status === 404)) {
+    return (
+      <Layout data={layout}>
+        <PageUnavailable status={error.status} />
+      </Layout>
+    );
+  }
+  return boundary.error(error);
 }
 
 export const headers: HeadersFunction = (headersArgs) => {

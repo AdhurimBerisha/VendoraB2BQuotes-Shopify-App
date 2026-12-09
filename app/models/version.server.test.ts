@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import db from "../db.server";
 import { ConflictError, ForbiddenError } from "../lib/errors";
 import { D } from "../lib/money";
@@ -13,6 +13,12 @@ import { diffVersions, duplicateQuote, reviseQuote, saveDraftLines } from "./ver
 const VARIANT = "gid://shopify/ProductVariant/1";
 const variants: Record<string, FakeVariant> = { [VARIANT]: { price: "100.00" } };
 const shopify = fakeShopify({ variants });
+
+// M10.2: costs fall back to the shop's offline token when the staff member's is refused.
+vi.mock("../shopify.server", async (original) => ({
+  ...(await original<typeof import("../shopify.server")>()),
+  unauthenticated: { admin: async () => ({ admin: shopify.admin }) },
+}));
 
 let SHOP: string;
 const rep = () => staff(SHOP, shopify.admin, "REP", 1n);
@@ -61,6 +67,18 @@ test("within the rules a quote is approved straight away", async () => {
   expect(quote.status).toBe("APPROVED");
   expect(quote.currentVersion!.lockedAt).not.toBeNull();
   expect(await db.approval.count({ where: { versionId: quote.currentVersionId! } })).toBe(0);
+});
+
+test("submitting a quote without a rep makes the submitter its rep; an assigned quote keeps its rep", async () => {
+  const unassigned = await draftQuote();
+  await db.quote.update({ where: { id: unassigned }, data: { assignedToUserId: null } }); // like a buyer's request
+  await submitQuote(manager(), unassigned);
+  expect((await getQuote(SHOP, unassigned)).assignedToUserId).toBe(2n);
+  expect(await history(unassigned)).toContain("quote.assigned");
+
+  const assigned = await draftQuote(); // created by the rep (1n)
+  await submitQuote(manager(), assigned);
+  expect((await getQuote(SHOP, assigned)).assignedToUserId).toBe(1n);
 });
 
 test("scenario 2: a discount changed after approval needs approval again", async () => {
@@ -145,6 +163,92 @@ test("rejecting needs a comment, then unlocks the same version", async () => {
   await saveDraftLines(rep(), id, quote.lockVersion, [{ variantId: VARIANT, quantity: 2 }], null);
   const approval = await db.approval.findFirstOrThrow({ where: { versionId: quote.currentVersionId! } });
   expect(approval).toMatchObject({ decision: "REJECTED", comment: "too much discount" });
+});
+
+// M11.1: owner sign-off above 25 % (the shop's manager limit is 15 %).
+describe("approval chains", () => {
+  const owner2 = () => staff(SHOP, shopify.admin, "OWNER", 4n);
+  const RULES = { ...DEFAULT_RULES, maxTotalByCurrency: { USD: 10000 }, ownerMaxDiscountPct: 25 };
+  beforeAll(() => saveApprovalRules(owner(), RULES));
+  afterAll(() => saveApprovalRules(owner(), { ...DEFAULT_RULES, maxTotalByCurrency: { USD: 10000 } }));
+
+  const pending = async (id: string) => {
+    const quote = await getQuote(SHOP, id);
+    return db.approval.findFirst({ where: { versionId: quote.currentVersionId!, decision: null } });
+  };
+
+  test("manager, then a different owner", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    expect(await pending(id)).toMatchObject({ level: 1 });
+
+    await decide(manager(), id, "APPROVED", "fine by me");
+    expect((await getQuote(SHOP, id)).status).toBe("PENDING_APPROVAL");
+    expect(await pending(id)).toMatchObject({
+      level: 2,
+      requestedBy: 1n,
+      previousApprover: 2n,
+      reasons: [{ code: "OWNER_DISCOUNT_OVER", detail: "30.0% > 25%" }],
+    });
+    await expect(decide(manager(), id, "APPROVED")).rejects.toMatchObject({ key: "approval.errors.ownerLevel" });
+
+    await decide(owner(), id, "APPROVED");
+    expect((await getQuote(SHOP, id)).status).toBe("APPROVED");
+    expect(await history(id)).toEqual([
+      "quote.created",
+      "quote.lines_saved",
+      "quote.submitted",
+      "quote.escalated",
+      "quote.approved",
+    ]);
+  });
+
+  test("the owner who approved level 1 can't also sign off", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    await decide(owner(), id, "APPROVED");
+    await expect(decide(owner(), id, "APPROVED")).rejects.toMatchObject({ key: "approval.errors.secondApprover" });
+    await decide(owner2(), id, "APPROVED");
+    expect((await getQuote(SHOP, id)).status).toBe("APPROVED");
+  });
+
+  test("two level-1 approvals at once open one owner approval", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    const results = await Promise.allSettled([decide(manager(), id, "APPROVED"), decide(owner(), id, "APPROVED")]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const quote = await getQuote(SHOP, id);
+    expect(await db.approval.count({ where: { versionId: quote.currentVersionId!, level: 2 } })).toBe(1);
+  });
+
+  test("an owner rejecting sends it back to draft", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    await decide(manager(), id, "APPROVED");
+    await decide(owner(), id, "REJECTED", "too much");
+    const quote = await getQuote(SHOP, id);
+    expect(quote.status).toBe("DRAFT");
+    expect(quote.currentVersion!.lockedAt).toBeNull();
+    expect(await pending(id)).toBeNull();
+  });
+
+  test("a rep's own limit skips the manager; only owner rules left → straight to level 2", async () => {
+    const member = await db.staffMember.create({
+      data: { shop: SHOP, shopifyUserId: 1n, displayName: "Rep", maxDiscountPct: 40 },
+    });
+    try {
+      const within = await draftQuote("20");
+      expect((await submitQuote(rep(), within)).needsApproval).toBe(false);
+
+      const over = await draftQuote("30");
+      expect((await submitQuote(rep(), over)).reasons.map((r) => r.code)).toEqual(["OWNER_DISCOUNT_OVER"]);
+      expect(await pending(over)).toMatchObject({ level: 2, previousApprover: null });
+      await decide(owner(), over, "APPROVED");
+      expect((await getQuote(SHOP, over)).status).toBe("APPROVED");
+    } finally {
+      await db.staffMember.delete({ where: { id: member.id } });
+    }
+  });
 });
 
 test("nothing to approve on a draft", async () => {
@@ -266,6 +370,11 @@ test("duplicate: a new DRAFT at today's prices, deleted products left out, histo
     ],
     null,
   );
+  // M10.4: the copy keeps the source's terms, not the location's (the fake location has none).
+  await db.quote.update({
+    where: { id: sourceId },
+    data: { paymentTermsTemplateId: "gid://shopify/PaymentTermsTemplate/4", paymentTermsName: "Net 30", depositPct: 20 },
+  });
   await submitQuote(rep(), sourceId);
   variants[VARIANT] = { price: "120.00" };
   delete variants[GONE];
@@ -277,6 +386,7 @@ test("duplicate: a new DRAFT at today's prices, deleted products left out, histo
   expect(copy.status).toBe("DRAFT");
   expect(copy.number).not.toBe(source.number);
   expect(copy.companyLocationId).toBe(source.companyLocationId);
+  expect(copy).toMatchObject({ paymentTermsName: "Net 30", depositPct: 20 });
   expect(copy.currentVersion!.versionNumber).toBe(1);
   // 2 × 120.00 − 10 % = 216.00
   expect(copy.currentVersion!.lines.map((l) => [l.variantId, l.lineTotal.toFixed(2)])).toEqual([[VARIANT, "216.00"]]);
@@ -368,4 +478,72 @@ test("diffVersions: added, removed and changed lines; unchanged lines left out",
     },
     { key: "D", title: "Title D", change: "added", after: { quantity: 1, unitPrice: "10", discountPct: null, lineTotal: "10" } },
   ]);
+});
+
+// M10.2 margin
+const savedLines = async (quoteId: string) =>
+  (await getQuote(SHOP, quoteId)).currentVersion!.lines.map((line) => ({
+    variantId: line.variantId,
+    unitCost: line.unitCost?.toString() ?? null,
+  }));
+
+test("costs: stored at save, kept by revise; another cost currency is unknown", async () => {
+  variants[VARIANT] = { price: "100.00", cost: "60.00" };
+  const id = await draftQuote();
+  expect(await savedLines(id)).toEqual([{ variantId: VARIANT, unitCost: "60" }]);
+
+  await submitQuote(rep(), id);
+  await reviseQuote(rep(), id);
+  expect(await savedLines(id)).toEqual([{ variantId: VARIANT, unitCost: "60" }]);
+
+  variants[VARIANT] = { price: "100.00", cost: "60.00", costCurrency: "EUR" };
+  const other = await draftQuote();
+  expect(await savedLines(other)).toEqual([{ variantId: VARIANT, unitCost: null }]);
+});
+
+test("costs: a staff member Shopify won't show costs to still saves them (offline token)", async () => {
+  variants[VARIANT] = { price: "100.00", cost: "60.00" };
+  const before = shopify.callsOf("VendoraUnitCosts");
+  shopify.failNext("VendoraUnitCosts", "accessDenied");
+  const id = await draftQuote();
+  expect(shopify.callsOf("VendoraUnitCosts") - before).toBe(2); // refused, then the offline token
+  expect(await savedLines(id)).toEqual([{ variantId: VARIANT, unitCost: "60" }]);
+});
+
+test("custom line cost: saved as entered; a save without it keeps the saved one", async () => {
+  const quote = await createQuote(rep(), { locationId: "gid://shopify/CompanyLocation/1" });
+  const freight = (cost?: string | null) => ({
+    custom: { title: "Freight", price: D("50"), ...(cost === undefined ? {} : { cost: cost === null ? null : D(cost) }) },
+    quantity: 1,
+  });
+  await saveDraftLines(rep(), quote.id, 0, [freight("30")], null);
+  expect(await savedLines(quote.id)).toEqual([{ variantId: null, unitCost: "30" }]);
+
+  let lock = (await getQuote(SHOP, quote.id)).lockVersion;
+  await saveDraftLines(rep(), quote.id, lock, [freight()], null); // left out: kept
+  expect(await savedLines(quote.id)).toEqual([{ variantId: null, unitCost: "30" }]);
+
+  lock = (await getQuote(SHOP, quote.id)).lockVersion;
+  await saveDraftLines(rep(), quote.id, lock, [freight(null)], null); // cleared
+  expect(await savedLines(quote.id)).toEqual([{ variantId: null, unitCost: null }]);
+});
+
+test("margin rule: a quote below the minimum margin waits for a manager", async () => {
+  await saveApprovalRules(owner(), { ...DEFAULT_RULES, maxTotalByCurrency: { USD: 10000 }, minMarginPct: 30 });
+  try {
+    variants[VARIANT] = { price: "100.00", cost: "80.00" }; // 20 % margin
+    const low = await draftQuote();
+    expect(await submitQuote(rep(), low)).toEqual({
+      needsApproval: true,
+      reasons: [{ code: "MARGIN_UNDER", detail: "30%" }],
+    });
+
+    variants[VARIANT] = { price: "100.00", cost: "50.00" }; // 50 %
+    expect((await submitQuote(rep(), await draftQuote())).needsApproval).toBe(false);
+
+    variants[VARIANT] = { price: "100.00" }; // no cost: the rule doesn't apply
+    expect((await submitQuote(rep(), await draftQuote())).needsApproval).toBe(false);
+  } finally {
+    await saveApprovalRules(owner(), { ...DEFAULT_RULES, maxTotalByCurrency: { USD: 10000 } });
+  }
 });

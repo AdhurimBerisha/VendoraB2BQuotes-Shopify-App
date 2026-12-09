@@ -7,7 +7,7 @@ import { z } from "zod";
 import ErrorBanner from "../components/ErrorBanner";
 import usePollWhile from "../components/usePollWhile";
 import db from "../db.server";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { downloadText } from "../lib/download";
 import { NotFoundError, UserError } from "../lib/errors";
 import { parseForm } from "../lib/validation";
@@ -19,7 +19,7 @@ import { getShop } from "../models/shop.server";
 
 const TEMPLATE_CSV = "sku,quantity,price,discount\n";
 
-export const loader = async ({ request, params }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request, params }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "import.run");
   const quote = await db.quote.findFirst({
@@ -42,7 +42,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     report,
     reportCsv: report ? reportToCsv(report) : null,
   };
-};
+});
 
 const commitSchema = z.object({
   intent: z.literal("commit"),
@@ -65,6 +65,13 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       const imp = await startImport(actor, params.id ?? "", file);
       return { importId: imp.id, committed: false };
     }
+    // M12.2: rows pasted from a spreadsheet go through the same import as a file.
+    if (form.get("intent") === "paste") {
+      const text = String(form.get("text") ?? "");
+      if (!text.trim()) throw new UserError("import.errors.noRows");
+      const imp = await startImport(actor, params.id ?? "", new File([text], "Pasted rows", { type: "text/plain" }));
+      return { importId: imp.id, committed: false };
+    }
     const { importId, mode } = parseForm(form, commitSchema);
     await commitImport(actor, importId, mode);
     return { importId, committed: true };
@@ -84,6 +91,7 @@ export default function ImportPage() {
   const fetcher = useFetcher<typeof action>();
   const navigate = useNavigate();
   const dropZone = useRef<HTMLElementTagNameMap["s-drop-zone"]>(null);
+  const [pasted, setPasted] = useState("");
   const [filter, setFilter] = useState<RowStatus | "ALL">("ALL");
   const busy = fetcher.state !== "idle" ? { loading: true } : {};
 
@@ -105,6 +113,8 @@ export default function ImportPage() {
     if (file) form.set("file", file);
     fetcher.submit(form, { method: "post", encType: "multipart/form-data" });
   };
+
+  const paste = () => fetcher.submit({ intent: "paste", text: pasted }, { method: "post", encType: "multipart/form-data" });
 
   const rows = report?.rows.filter((row) => filter === "ALL" || row.status === filter) ?? [];
   const showUpload = !imp || imp.status === "FAILED" || imp.status === "COMMITTED";
@@ -142,6 +152,25 @@ export default function ImportPage() {
             <s-link href="/help#csv" target="_blank">
               {t("help.links.csv")}
             </s-link>
+          </s-stack>
+        </s-section>
+      )}
+
+      {showUpload && !locked && (
+        <s-section heading={t("import.paste.title")}>
+          <s-stack direction="block" gap="base">
+            <s-paragraph>{t("import.paste.help")}</s-paragraph>
+            <s-text-area
+              label={t("import.paste.label")}
+              rows={8}
+              value={pasted}
+              onInput={(event) => setPasted(event.currentTarget.value)}
+            ></s-text-area>
+            <s-stack direction="inline" gap="base">
+              <s-button variant="primary" onClick={paste} disabled={!pasted.trim()} {...busy}>
+                {t("import.paste.check")}
+              </s-button>
+            </s-stack>
           </s-stack>
         </s-section>
       )}

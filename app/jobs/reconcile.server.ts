@@ -70,7 +70,8 @@ const checkQuote = async (admin: AdminApiContext, shop: string, quote: OpenQuote
     }
     const synced = quote.versions.find((version) => version.id === current.syncedVersionId);
     if (!synced) return "ok";
-    const ours = linesKey(synced.lines.map((line) => ({ ...line, title: line.titleSnapshot })));
+    // M12.4: only the chosen lines are in the draft order.
+    const ours = linesKey(synced.lines.filter((line) => line.selected).map((line) => ({ ...line, title: line.titleSnapshot })));
     const theirs = linesKey(
       draft.lineItems.nodes.map((line) => ({ variantId: line.variant?.id ?? null, title: line.title, quantity: line.quantity })),
     );

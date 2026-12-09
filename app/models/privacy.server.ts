@@ -10,6 +10,7 @@ const redactShop = async (shop: string) => {
     db.auditEvent.deleteMany({ where: { shop } }),
     db.import.deleteMany({ where: { shop } }),
     db.privacyRequest.deleteMany({ where: { shop } }),
+    db.quoteMessage.deleteMany({ where: { shop } }),
     db.quote.deleteMany({ where: { shop } }), // versions and lines cascade
     db.session.deleteMany({ where: { shop } }),
     db.shop.deleteMany({ where: { id: shop } }),
@@ -29,16 +30,21 @@ const redactCustomer = async (shop: string, customerId: number) => {
       where: { shop, actorType: "CUSTOMER", actorId: gid },
       data: { actorId: "redacted" },
     }),
+    db.quoteMessage.deleteMany({ where: { shop, customerId: gid } }), // M12.5: what they wrote
   ]);
 };
 
 // Stores the customer's data for the merchant to hand over (download UI: M2.8).
 const collectCustomerData = async (shop: string, customerId: number) => {
   const gid = customerGid(customerId);
-  const quotes = await db.quote.findMany({
-    where: { shop, contactCustomerId: gid },
-    include: { versions: { include: { lines: true }, orderBy: { versionNumber: "asc" } } },
-  });
+  const [quotes, messages] = await Promise.all([
+    db.quote.findMany({
+      // M12.5: also quotes where they wrote but aren't the contact (a colleague's company quote).
+      where: { shop, OR: [{ contactCustomerId: gid }, { messages: { some: { customerId: gid } } }] },
+      include: { versions: { include: { lines: true }, orderBy: { versionNumber: "asc" } } },
+    }),
+    db.quoteMessage.findMany({ where: { shop, customerId: gid }, orderBy: { createdAt: "asc" } }), // M12.5
+  ]);
   await db.privacyRequest.create({
     data: {
       shop,
@@ -64,6 +70,9 @@ const collectCustomerData = async (shop: string, customerId: number) => {
         })),
         draftOrderId: quote.draftOrderId,
         createdAt: quote.createdAt.toISOString(),
+        messages: messages
+          .filter((message) => message.quoteId === quote.id)
+          .map((message) => ({ body: message.body, createdAt: message.createdAt.toISOString() })),
       })),
     },
   });
@@ -81,7 +90,16 @@ const handlePrivacyWebhook = async (
   payload: Record<string, unknown>,
   shop: string,
 ) => {
-  if (topic === "SHOP_REDACT") return redactShop(shop);
+  if (topic === "SHOP_REDACT") {
+    // Sent ~48 h after an uninstall. If the shop installed the app again since then, its data is in use: keep it.
+    // ponytail: trusts uninstalledAt (set by app/uninstalled, which Shopify retries); ask Shopify if that ever proves wrong.
+    const installed = await db.shop.count({ where: { id: shop, uninstalledAt: null } });
+    if (installed) {
+      logger.warn({ shop }, "shop/redact ignored: the app is installed again");
+      return;
+    }
+    return redactShop(shop);
+  }
 
   const customerId = payloadCustomerId(payload);
   if (customerId === null) {

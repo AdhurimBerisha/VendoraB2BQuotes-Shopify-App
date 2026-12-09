@@ -9,26 +9,29 @@ import ErrorBanner from "../components/ErrorBanner";
 import StatusBadge from "../components/StatusBadge";
 import usePollWhile from "../components/usePollWhile";
 import db from "../db.server";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { formatDateTime, localDateString } from "../lib/dates";
 import { downloadFrom } from "../lib/download";
 import { D, type Money, formatMoney } from "../lib/money";
 import { gid, parseForm } from "../lib/validation";
 import { getActor } from "../models/actor.server";
+import { mayDecide, parseRules } from "../models/approval";
 import { decide, submitQuote } from "../models/approval.server";
 import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionItems } from "../models/attention";
 import { resolveAttention } from "../models/attention-actions.server";
 import { quoteHistory } from "../models/audit.server";
 import { can, requirePermission } from "../models/permissions";
-import { BLOCKING, type LineProblem } from "../models/pricing";
-import { cancelQuote, getQuote, quoteLabel, setExpiry, setPoNumber } from "../models/quote.server";
+import { BLOCKING, CHOICES, type LineProblem, breaksLabel, marginOf, storedBreaks } from "../models/pricing";
+import { cancelQuote, getQuote, quoteLabel, savePaymentTerms, setExpiry, setPoNumber } from "../models/quote.server";
 import { getShop } from "../models/shop.server";
+import { listMessages, postStaffMessage } from "../models/messages.server";
 import { listStaff } from "../models/staff.server";
 import { requestSync, sendQuote } from "../models/sync.server";
 import { logger } from "../lib/logger.server";
 import { diffVersions, duplicateQuote, reviseQuote, saveDraftLines } from "../models/version.server";
 import { getCompanyLocation, getContact } from "../shopify/companies.server";
-import { getDraftOrderSummary } from "../shopify/draft-orders.server";
+import { canViewCosts } from "../shopify/products.server";
+import { getDraftOrderSummary, getPaymentTermsTemplates } from "../shopify/draft-orders.server";
 
 // Shopify data shown on the page; if Shopify fails, the quote still shows.
 const orNull = async <T,>(what: string, fn: () => Promise<T>): Promise<T | null> => {
@@ -44,7 +47,7 @@ const orNull = async <T,>(what: string, fn: () => Promise<T>): Promise<T | null>
 const problemsOf = (json: unknown): LineProblem[] => (Array.isArray(json) ? (json as LineProblem[]) : []);
 const percentText = (value: Money | null) => (value === null ? "" : value.toString());
 
-export const loader = async ({ request, params }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request, params }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "quote.view");
   const [quote, shop] = await Promise.all([getQuote(actor.shop, params.id ?? ""), getShop(actor.shop)]);
@@ -54,7 +57,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const money = (value: Money) => formatMoney(value, quote.currencyCode, actor.locale);
   const when = (date: Date) => formatDateTime(date, actor.locale, timezone);
 
-  const [versions, events, staff, pendingApproval, location, contact, draft] = await Promise.all([
+  const [versions, events, staff, pendingApproval, location, contact, draft, seesCosts, messages] = await Promise.all([
     db.quoteVersion.findMany({
       where: { quoteId: quote.id },
       include: { lines: { orderBy: { position: "asc" } } },
@@ -68,11 +71,27 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     orNull("location", () => getCompanyLocation(actor.admin, quote.companyLocationId)),
     orNull("contact", () => getContact(actor.admin, quote.companyContactId)), // shown, never stored (D-10)
     quote.draftOrderId ? orNull("draft order", () => getDraftOrderSummary(actor.admin, quote.draftOrderId!)) : null,
+    // M10.2: Shopify's "View product costs" decides who sees costs and margins.
+    actor.userId === null ? false : orNull("cost access", () => canViewCosts(actor.admin, actor.shop, actor.userId!.toString())),
+    listMessages(actor.shop, quote.id), // M12.5
   ]);
+  // Costs are in the shop's currency, so only quotes in that currency have a margin (M10.2).
+  const shopCurrency = shop?.currencyCode ?? quote.currencyCode;
+  const showCosts = seesCosts === true && quote.currencyCode === shopCurrency;
+  // M12.4: the quote's margin is over the chosen lines, like its totals.
+  const margin =
+    version && showCosts ? marginOf(version.lines.filter((line) => line.selected), version.subtotal, version.total) : null;
   const staffName = (userId: bigint | string | null) =>
     userId === null ? null : (staff.find((member) => member.shopifyUserId.toString() === userId.toString())?.displayName ?? null);
   const address = location?.shippingAddress;
   const isOwn = actor.userId !== null && quote.assignedToUserId === actor.userId;
+  // M10.4: terms can change while the quote is a draft; the choices come from Shopify (cached).
+  const termsEditable = quote.status === "DRAFT" && can(actor, "quote.edit");
+  const termsTemplates = termsEditable ? await orNull("payment terms", () => getPaymentTermsTemplates(actor.admin)) : null;
+  // M10.3: buyer views (public page, PDF, customer account), from the history already loaded.
+  const views = events.filter((event) => event.action === "quote.viewed");
+  const lastSent = events.filter((event) => event.action === "quote.sent").at(-1);
+  const lastView = views.at(-1);
 
   return {
     quote: {
@@ -87,6 +106,9 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       expires: quote.expiresAt ? when(quote.expiresAt) : null,
       expiresOn: quote.expiresAt ? localDateString(quote.expiresAt, timezone) : "",
       poNumber: quote.poNumber ?? "",
+      paymentTerms: { templateId: quote.paymentTermsTemplateId ?? "", name: quote.paymentTermsName, depositPct: quote.depositPct },
+      views: lastView ? { count: views.length, at: when(lastView.createdAt) } : null,
+      notViewed: quote.status === "SENT" && !!lastSent && (!lastView || lastView.createdAt < lastSent.createdAt),
       today: localDateString(new Date(), timezone),
       draftOrderNumericId: quote.draftOrderId?.split("/").pop() ?? null,
       orderNumericId: quote.orderId?.split("/").pop() ?? null,
@@ -112,7 +134,32 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         discountPct: percentText(line.discountPct),
         lineTotal: money(line.lineTotal),
         problems: problemsOf(line.problems),
+        // M12.3: staff's own breaks are edited; the label also shows Shopify's.
+        priceBreaks: line.ownPriceBreaks
+          ? storedBreaks(line.priceBreaks).map((priceBreak) => ({
+              minimumQuantity: String(priceBreak.minimumQuantity),
+              price: priceBreak.price.toString(),
+            }))
+          : [],
+        breaksLabel: breaksLabel(line.priceBreaks, money),
+        choice: line.choice ?? "", // M12.4: "" = required
+        selected: line.selected,
+        // M10.2, empty unless this staff member may see costs (never sent to the browser otherwise).
+        unitCost: showCosts ? percentText(line.unitCost) : "",
+        cost: showCosts && line.unitCost ? money(line.unitCost) : "",
+        marginPct: (showCosts && marginOf([line], version.subtotal, version.total).marginPct?.toString()) || "",
       })),
+      margin: margin && {
+        pct: margin.marginPct?.toString() ?? null,
+        profit: money(margin.revenue.minus(margin.cost)),
+        linesWithCost: margin.linesWithCost,
+        lines: margin.lines,
+      },
+    },
+    costs: {
+      show: showCosts,
+      // For staff who see costs, on a quote in another currency than the costs.
+      otherCurrency: seesCosts === true && !showCosts ? { costs: shopCurrency, quote: quote.currencyCode } : null,
     },
     customer: {
       company: location?.company.name ?? null,
@@ -127,11 +174,21 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         : null,
     },
     approval: pendingApproval && {
+      // M11.1: "self" = this viewer requested it or approved level 1 while the shop wants another person.
+      decide: mayDecide(pendingApproval, {
+        userId: actor.userId,
+        canApprove: can(actor, "quote.approve"),
+        canApproveOwner: can(actor, "quote.approve.owner"),
+        requireDifferentApprover: parseRules(shop?.approvalRules).requireDifferentApprover,
+      }),
+      selfRequested: actor.userId !== null && pendingApproval.requestedBy === actor.userId,
       reasons: (pendingApproval.reasons as { code: string; detail?: string }[]).map((reason) => ({
         code: reason.code,
         detail: reason.detail ?? "",
       })),
       requestedBy: staffName(pendingApproval.requestedBy),
+      level: pendingApproval.level, // M11.1: 2 = owner sign-off
+      firstApprover: staffName(pendingApproval.previousApprover),
     },
     shopify: draft && {
       status: draft.status,
@@ -168,20 +225,28 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       actorType: event.actorType,
       actor: event.actorType === "STAFF" ? staffName(event.actorId) : null,
     })),
+    // M12.5: the thread with the buyer, oldest first. null author = the buyer.
+    messages: messages.map((message) => ({
+      id: message.id,
+      at: when(message.createdAt),
+      author: message.author === "STAFF" ? (staffName(message.staffUserId) ?? "") : null,
+      body: message.body,
+    })),
     perms: {
       create: can(actor, "quote.create"),
       edit: can(actor, "quote.edit"),
       submit: can(actor, "quote.submit"),
-      approve: can(actor, "quote.approve"),
       send: can(actor, "quote.send"),
       cancel: can(actor, "quote.cancel.any") || (isOwn && can(actor, "quote.cancel.own")),
       import: can(actor, "import.run"),
       retry: can(actor, "attention.resolve"),
       setExpiry: can(actor, "quote.edit") && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"].includes(quote.status),
       setPoNumber: can(actor, "quote.edit") && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"].includes(quote.status),
+      message: can(actor, "quote.send") && quote.status === "SENT" && !!quote.draftOrderId, // M12.5
     },
+    termsTemplates: termsTemplates?.map((template) => ({ id: template.id, name: template.name })) ?? null,
   };
-};
+});
 
 // "" → null; otherwise a non-negative decimal.
 const optionalDecimal = (max?: number) =>
@@ -192,26 +257,42 @@ const optionalDecimal = (max?: number) =>
     .refine((value) => value === "" || (/^\d{1,10}(\.\d{1,4})?$/.test(value) && (max === undefined || Number(value) <= max)))
     .transform((value) => (value === "" ? null : D(value)));
 
+const requiredDecimal = optionalDecimal().transform((value, ctx) => {
+  if (value !== null) return value;
+  ctx.addIssue({ code: "custom", message: "price required" });
+  return z.NEVER;
+});
+
 const quantitySchema = z.coerce.number().int().min(1).max(100_000);
+// M12.3: staff's own price breaks; none = Shopify's breaks apply.
+const priceBreaksSchema = z
+  .array(z.object({ minimumQuantity: z.coerce.number().int().min(2).max(100_000), price: requiredDecimal }))
+  .max(5)
+  .default([])
+  .refine((breaks) => new Set(breaks.map((priceBreak) => priceBreak.minimumQuantity)).size === breaks.length);
+// M12.4: null = required.
+const choiceSchema = z.enum(CHOICES).nullable().default(null);
 const lineSchema = z.union([
   z.object({
     variantId: gid("ProductVariant"),
     quantity: quantitySchema,
     overridePrice: optionalDecimal(),
     discountPct: optionalDecimal(100),
+    priceBreaks: priceBreaksSchema,
+    choice: choiceSchema,
   }),
   // M9.2: freight, fees, services: a name and a price, no product.
   z.object({
     custom: z.object({
       title: z.string().trim().min(1).max(255),
-      price: optionalDecimal().transform((value, ctx) => {
-        if (value !== null) return value;
-        ctx.addIssue({ code: "custom", message: "price required" });
-        return z.NEVER;
-      }),
+      price: requiredDecimal,
+      // M10.2: left out by staff who can't see costs, so the saved cost is kept.
+      cost: optionalDecimal().optional(),
     }),
     quantity: quantitySchema,
     discountPct: optionalDecimal(100),
+    priceBreaks: priceBreaksSchema,
+    choice: choiceSchema,
   }),
 ]);
 
@@ -244,6 +325,8 @@ const intentSchema = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("cancel"), reason: z.string().max(500).optional() }),
   z.object({ intent: z.literal("setExpiry"), expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
   z.object({ intent: z.literal("setPoNumber"), poNumber: z.string().max(100) }),
+  z.object({ intent: z.literal("setPaymentTerms"), templateId: z.string().max(100), depositPct: z.string().max(3) }),
+  z.object({ intent: z.literal("message"), body: z.string().max(1000) }), // M12.5
 ]);
 
 export const action = async ({ request, params }: ActionFunctionArgs) => {
@@ -253,6 +336,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   return runAction(async () => {
     const input = parseForm(form, intentSchema);
     let duplicated: Awaited<ReturnType<typeof duplicateQuote>> | null = null;
+    let emailError: "emailNoAddress" | "emailFailed" | null = null;
     switch (input.intent) {
       case "saveLines":
         await saveDraftLines(actor, id, input.lockVersion, input.lines, input.quoteDiscountPct);
@@ -289,11 +373,20 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       case "setExpiry":
         await setExpiry(actor, id, input.expiresOn);
         break;
+      case "setPaymentTerms":
+        await savePaymentTerms(actor, id, {
+          templateId: input.templateId === NO_TERMS ? null : input.templateId,
+          depositPct: input.depositPct.trim() === "" ? null : Number(input.depositPct),
+        });
+        break;
       case "setPoNumber":
         await setPoNumber(actor, id, input.poNumber);
         break;
+      case "message":
+        ({ emailError } = await postStaffMessage(actor, id, input.body));
+        break;
     }
-    return { intent: input.intent, duplicated };
+    return { intent: input.intent, duplicated, emailError };
   });
 };
 
@@ -386,11 +479,27 @@ export default function QuoteDetail() {
           <StatusBadge status={quote.status} />
           {quote.rep && <s-text color="subdued">{t("quote.rep", { name: quote.rep })}</s-text>}
           {quote.expires && <s-text color="subdued">{t("quote.expires", { date: quote.expires })}</s-text>}
+          {quote.notViewed ? (
+            <s-text color="subdued">{t("quote.notViewed")}</s-text>
+          ) : (
+            quote.views && <s-text color="subdued">{t("quote.views", { count: quote.views.count, at: quote.views.at })}</s-text>
+          )}
         </s-stack>
         <ErrorBanner result={fetcher.data} />
         {pdfState === "failed" && <s-banner tone="critical">{t("quote.pdfFailed")}</s-banner>}
         <ProblemsBanner data={data} onResolve={(code, action) => submit("resolve", { code, action })} busy={fetcher.state !== "idle"} />
         {perms.setExpiry && <ExpiryForm expiresOn={quote.expiresOn} today={quote.today} />}
+        {data.termsTemplates ? (
+          <PaymentTermsForm terms={quote.paymentTerms} templates={data.termsTemplates} />
+        ) : (
+          quote.paymentTerms.name && (
+            <s-text>
+              {quote.paymentTerms.depositPct
+                ? t("quote.paymentTerms.valueDeposit", { terms: quote.paymentTerms.name, pct: quote.paymentTerms.depositPct })
+                : t("quote.paymentTerms.value", { terms: quote.paymentTerms.name })}
+            </s-text>
+          )
+        )}
         {perms.setPoNumber ? (
           <PoNumberForm poNumber={quote.poNumber} />
         ) : (
@@ -407,9 +516,11 @@ export default function QuoteDetail() {
           version={version}
           editable={editable}
           currency={quote.currency}
+          status={quote.status}
+          costs={data.costs}
         />
       )}
-      {quote.status === "PENDING_APPROVAL" && perms.approve && data.approval && (
+      {quote.status === "PENDING_APPROVAL" && data.approval && data.approval.decide !== "forbidden" && (
         <ApprovalSection approval={data.approval} onDecide={submit} busy={fetcher.state !== "idle"} />
       )}
       {quote.status === "APPROVED" && perms.send && (
@@ -417,6 +528,7 @@ export default function QuoteDetail() {
       )}
       <ShopifySection data={data} onRetry={() => submit("retrySync")} busy={fetcher.state !== "idle"} />
       <VersionsSection versions={data.versions} onPdf={downloadPdf} />
+      {(data.messages.length > 0 || perms.message) && <MessagesSection messages={data.messages} canWrite={perms.message} />}
       <HistorySection history={data.history} />
 
       <s-modal id="cancel-modal" heading={t("quote.cancelModal.heading")}>
@@ -461,6 +573,53 @@ function ExpiryForm({ expiresOn, today }: { expiresOn: string; today: string }) 
 }
 
 // M9.3: the buyer's PO number (they may also add it themselves before paying).
+// The "no terms" option. Not "": an s-option with an empty value submits its label instead.
+const NO_TERMS = "none";
+
+function PaymentTermsForm({
+  terms,
+  templates,
+}: {
+  terms: LoaderData["quote"]["paymentTerms"];
+  templates: NonNullable<LoaderData["termsTemplates"]>;
+}) {
+  const { t } = useTranslation();
+  const fetcher = useFetcher<typeof action>();
+  return (
+    <fetcher.Form method="post">
+      <input type="hidden" name="intent" value="setPaymentTerms" />
+      <s-grid gridTemplateColumns="1fr 1fr auto" gap="small-200" alignItems="end">
+        <s-select
+          label={t("quote.paymentTerms.label")}
+          details={t("quote.paymentTerms.help")}
+          name="templateId"
+          value={terms.templateId || NO_TERMS}
+        >
+          <s-option value={NO_TERMS}>{t("quote.paymentTerms.none")}</s-option>
+          {templates.map((template) => (
+            <s-option key={template.id} value={template.id}>
+              {template.name}
+            </s-option>
+          ))}
+        </s-select>
+        <s-number-field
+          label={t("quote.paymentTerms.deposit")}
+          details={t("quote.paymentTerms.depositHelp")}
+          name="depositPct"
+          value={terms.depositPct === null ? "" : String(terms.depositPct)}
+          min={1}
+          max={99}
+          step={1}
+        ></s-number-field>
+        <s-button type="submit" {...(fetcher.state !== "idle" ? { loading: true } : {})}>
+          {t("quote.paymentTerms.save")}
+        </s-button>
+      </s-grid>
+      <ErrorBanner result={fetcher.data} />
+    </fetcher.Form>
+  );
+}
+
 function PoNumberForm({ poNumber }: { poNumber: string }) {
   const { t } = useTranslation();
   const fetcher = useFetcher<typeof action>();
@@ -580,7 +739,16 @@ type EditLine = {
   catalogPrice: string; // formatted; "" for lines not saved yet
   lineTotal: string;
   problems: LineProblem[];
+  unitCost: string; // M10.2: a custom line's cost as typed; "" = none
+  cost: string; // formatted, saved lines only
+  marginPct: string; // saved lines only
+  priceBreaks: EditBreak[]; // M12.3: staff's own; [] = Shopify's apply
+  breaksLabel: string; // the breaks in effect, as saved
+  choice: string; // M12.4: "" = required, OPTIONAL or a group letter
+  selected: boolean; // in the draft order (as saved)
 };
+type EditBreak = { minimumQuantity: string; price: string };
+const REQUIRED = "REQUIRED"; // M12.4: the line type select's value for "" (required)
 
 const quantityError = (value: string) => !/^\d+$/.test(value) || +value < 1 || +value > 100_000;
 const decimalError = (value: string, max?: number) => {
@@ -596,18 +764,24 @@ function LinesSection({
   version,
   editable,
   currency,
+  status,
+  costs,
 }: {
   quoteId: string;
   lockVersion: number;
   version: NonNullable<LoaderData["version"]>;
   editable: boolean;
   currency: string;
+  status: string;
+  costs: LoaderData["costs"];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const shopify = useAppBridge();
   const fetcher = useFetcher<typeof action>();
   const serverLines = () => version.lines.map((line) => ({ ...line, quantity: String(line.quantity) }));
   const [lines, setLines] = useState<EditLine[]>(serverLines);
+  // M12.4: "Not chosen" only once the buyer has seen the version; the help only until they've chosen (ordered).
+  const sentToBuyer = ["SENT", "ORDERED", "DECLINED", "EXPIRED"].includes(status);
   const [quoteDiscount, setQuoteDiscount] = useState(version.quoteDiscountPct);
   const [dirty, setDirty] = useState(false);
   // The lockVersion the lines on screen are based on; saves send it back (optimistic lock).
@@ -631,12 +805,42 @@ function LinesSection({
   // With unsaved edits we keep them, so the next save fails with changedByOther instead of losing them.
   if (lockVersion !== baseLock && !dirty && !conflict) loadLatest();
 
-  const update = (index: number, field: "title" | "quantity" | "overridePrice" | "discountPct", value: string) => {
+  const update = (
+    index: number,
+    field: "title" | "quantity" | "overridePrice" | "discountPct" | "unitCost" | "choice",
+    value: string,
+  ) => {
     setLines((current) => current.map((line, i) => (i === index ? { ...line, [field]: value } : line)));
     setDirty(true);
   };
   const remove = (index: number) => {
     setLines((current) => current.filter((_, i) => i !== index));
+    setDirty(true);
+  };
+  // M12.3: one modal edits the price breaks of the line at breaksIndex.
+  const [breaksIndex, setBreaksIndex] = useState<number | null>(null);
+  const [draftBreaks, setDraftBreaks] = useState<EditBreak[]>([]);
+  const openBreaks = (index: number) => {
+    setBreaksIndex(index);
+    const own = lines[index].priceBreaks;
+    setDraftBreaks(own.length ? own : [{ minimumQuantity: "", price: "" }]);
+  };
+  const filledBreaks = draftBreaks.filter((row) => row.minimumQuantity.trim() !== "" || row.price.trim() !== "");
+  const breakQuantityError = (row: EditBreak) =>
+    !/^\d+$/.test(row.minimumQuantity) ||
+    +row.minimumQuantity < 2 ||
+    +row.minimumQuantity > 100_000 ||
+    filledBreaks.filter((other) => other.minimumQuantity === row.minimumQuantity).length > 1;
+  const breakPriceError = (row: EditBreak) => row.price.trim() === "" || decimalError(row.price);
+  const breaksInvalid = filledBreaks.some((row) => breakQuantityError(row) || breakPriceError(row));
+  const applyBreaks = () => {
+    if (breaksIndex === null) return;
+    const rows = [...filledBreaks].sort((a, b) => +a.minimumQuantity - +b.minimumQuantity);
+    const label = breaksLabel(
+      rows.map((row) => ({ minimumQuantity: +row.minimumQuantity, price: row.price })),
+      (value) => formatMoney(value, currency, i18n.language),
+    );
+    setLines((current) => current.map((line, i) => (i === breaksIndex ? { ...line, priceBreaks: rows, breaksLabel: label } : line)));
     setDirty(true);
   };
   const addProducts = async () => {
@@ -673,6 +877,13 @@ function LinesSection({
           catalogPrice: "",
           lineTotal: "",
           problems: [],
+          unitCost: "",
+          cost: "",
+          marginPct: "",
+          priceBreaks: [],
+          breaksLabel: "",
+          choice: "",
+          selected: true,
         })),
     ]);
     setDirty(true);
@@ -692,6 +903,13 @@ function LinesSection({
         catalogPrice: "",
         lineTotal: "",
         problems: [],
+        unitCost: "",
+        cost: "",
+        marginPct: "",
+        priceBreaks: [],
+        breaksLabel: "",
+        choice: "",
+        selected: true,
       },
     ]);
     setDirty(true);
@@ -703,6 +921,7 @@ function LinesSection({
         quantityError(line.quantity) ||
         decimalError(line.overridePrice) ||
         decimalError(line.discountPct, 100) ||
+        decimalError(line.unitCost) ||
         customError(line),
     ) || decimalError(quoteDiscount, 100);
   const save = (basedOn: number) =>
@@ -714,8 +933,22 @@ function LinesSection({
         lines: JSON.stringify(
           lines.map((line) =>
             line.variantId === null
-              ? { custom: { title: line.title, price: line.overridePrice }, quantity: line.quantity, discountPct: line.discountPct }
-              : { variantId: line.variantId, quantity: line.quantity, overridePrice: line.overridePrice, discountPct: line.discountPct },
+              ? {
+                  // Without cost access the cost is left out, so the saved one is kept (M10.2).
+                  custom: { title: line.title, price: line.overridePrice, ...(costs.show ? { cost: line.unitCost } : {}) },
+                  quantity: line.quantity,
+                  discountPct: line.discountPct,
+                  priceBreaks: line.priceBreaks,
+                  choice: line.choice || null,
+                }
+              : {
+                  variantId: line.variantId,
+                  quantity: line.quantity,
+                  overridePrice: line.overridePrice,
+                  discountPct: line.discountPct,
+                  priceBreaks: line.priceBreaks,
+                  choice: line.choice || null,
+                },
           ),
         ),
       },
@@ -755,6 +988,12 @@ function LinesSection({
               <s-table-header listSlot="labeled" format="currency">
                 {t("quote.lines.lineTotal")}
               </s-table-header>
+              {costs.show && (
+                <s-table-header listSlot="labeled" format="currency">
+                  {t("quote.lines.cost")}
+                </s-table-header>
+              )}
+              {costs.show && <s-table-header listSlot="labeled">{t("quote.lines.margin")}</s-table-header>}
               {editable && <s-table-header listSlot="inline">{t("quote.lines.actions")}</s-table-header>}
             </s-table-header-row>
             <s-table-body>
@@ -777,6 +1016,36 @@ function LinesSection({
                       )}
                       {line.custom && <s-text color="subdued">{t("quote.lines.customItem")}</s-text>}
                       {line.sku && <s-text color="subdued">{line.sku}</s-text>}
+                      {line.breaksLabel && (
+                        <s-text color="subdued">{t("quote.lines.priceBreaksValue", { breaks: line.breaksLabel })}</s-text>
+                      )}
+                      {editable ? (
+                        <s-select
+                          label={t("quote.lines.lineTypeFor", { product: line.title || t("quote.lines.customItem") })}
+                          labelAccessibilityVisibility="exclusive"
+                          value={line.choice || REQUIRED}
+                          onChange={(event) => update(index, "choice", event.currentTarget.value === REQUIRED ? "" : event.currentTarget.value)}
+                        >
+                          {/* Not value="": an empty option value submits its label (M10.4). */}
+                          <s-option value={REQUIRED} defaultSelected={!line.choice}>
+                            {t("quote.lines.required")}
+                          </s-option>
+                          {CHOICES.map((choice) => (
+                            <s-option key={choice} value={choice} defaultSelected={line.choice === choice}>
+                              {choice === "OPTIONAL" ? t("quote.lines.optional") : t("quote.lines.alternative", { group: choice })}
+                            </s-option>
+                          ))}
+                        </s-select>
+                      ) : (
+                        line.choice && (
+                          <s-stack direction="inline" gap="small-200">
+                            <s-badge>
+                              {line.choice === "OPTIONAL" ? t("quote.lines.optional") : t("quote.lines.alternative", { group: line.choice })}
+                            </s-badge>
+                            {sentToBuyer && !line.selected && <s-badge tone="neutral">{t("quote.lines.notChosen")}</s-badge>}
+                          </s-stack>
+                        )
+                      )}
                       {line.problems.map((problem) => (
                         <s-text key={problem} tone={BLOCKING.includes(problem) ? "critical" : "caution"}>
                           {t(`problems.${problem}`)}
@@ -842,8 +1111,39 @@ function LinesSection({
                     )}
                   </s-table-cell>
                   <s-table-cell>{dirty ? t("quote.lines.afterSave") : line.lineTotal}</s-table-cell>
+                  {costs.show && (
+                    <s-table-cell>
+                      {line.custom && editable ? (
+                        <s-number-field
+                          label={t("quote.lines.costFor", { product: line.title || t("quote.lines.customItem") })}
+                          labelAccessibilityVisibility="exclusive"
+                          value={line.unitCost}
+                          min={0}
+                          step={0.01}
+                          prefix={currency}
+                          error={decimalError(line.unitCost) ? t("quote.lines.priceError") : undefined}
+                          onInput={(event) => update(index, "unitCost", event.currentTarget.value)}
+                        ></s-number-field>
+                      ) : !line.custom && !line.catalogPrice ? (
+                        t("quote.lines.afterSave")
+                      ) : (
+                        line.cost || t("quote.lines.noCost")
+                      )}
+                    </s-table-cell>
+                  )}
+                  {costs.show && (
+                    <s-table-cell>{dirty ? t("quote.lines.afterSave") : line.marginPct ? `${line.marginPct} %` : "—"}</s-table-cell>
+                  )}
                   {editable && (
                     <s-table-cell>
+                      <s-button
+                        variant="tertiary"
+                        icon="price-list"
+                        accessibilityLabel={t("quote.lines.priceBreaksFor", { product: line.title || t("quote.lines.customItem") })}
+                        commandFor="price-breaks-modal"
+                        command="--show"
+                        onClick={() => openBreaks(index)}
+                      ></s-button>
                       <s-button
                         variant="tertiary"
                         icon="delete"
@@ -856,6 +1156,68 @@ function LinesSection({
               ))}
             </s-table-body>
           </s-table>
+        )}
+        {status !== "ORDERED" && lines.some((line) => line.choice) && <s-text color="subdued">{t("quote.lines.choicesHelp")}</s-text>}
+        {editable && (
+          <s-modal
+            id="price-breaks-modal"
+            heading={t("quote.breaks.heading", { product: (breaksIndex !== null && lines[breaksIndex]?.title) || t("quote.lines.customItem") })}
+          >
+            <s-stack direction="block" gap="base">
+              <s-paragraph>{t("quote.breaks.help")}</s-paragraph>
+              {draftBreaks.map((row, rowIndex) => {
+                const filled = row.minimumQuantity.trim() !== "" || row.price.trim() !== "";
+                const setRow = (field: keyof EditBreak, value: string) =>
+                  setDraftBreaks((current) => current.map((item, i) => (i === rowIndex ? { ...item, [field]: value } : item)));
+                return (
+                  <s-grid key={rowIndex} gridTemplateColumns="1fr 1fr auto" gap="small-200" alignItems="end">
+                    <s-number-field
+                      label={t("quote.breaks.fromQuantity")}
+                      value={row.minimumQuantity}
+                      min={2}
+                      max={100000}
+                      step={1}
+                      error={filled && breakQuantityError(row) ? t("quote.breaks.quantityError") : undefined}
+                      onInput={(event) => setRow("minimumQuantity", event.currentTarget.value)}
+                    ></s-number-field>
+                    <s-number-field
+                      label={t("quote.breaks.unitPrice")}
+                      value={row.price}
+                      min={0}
+                      step={0.01}
+                      prefix={currency}
+                      error={filled && breakPriceError(row) ? t("quote.lines.priceError") : undefined}
+                      onInput={(event) => setRow("price", event.currentTarget.value)}
+                    ></s-number-field>
+                    <s-button
+                      variant="tertiary"
+                      icon="delete"
+                      accessibilityLabel={t("quote.breaks.remove")}
+                      onClick={() => setDraftBreaks((current) => current.filter((_, i) => i !== rowIndex))}
+                    ></s-button>
+                  </s-grid>
+                );
+              })}
+              {draftBreaks.length < 5 && (
+                <s-button onClick={() => setDraftBreaks((current) => [...current, { minimumQuantity: "", price: "" }])}>
+                  {t("quote.breaks.add")}
+                </s-button>
+              )}
+            </s-stack>
+            <s-button
+              slot="primary-action"
+              variant="primary"
+              disabled={breaksInvalid}
+              commandFor="price-breaks-modal"
+              command="--hide"
+              onClick={applyBreaks}
+            >
+              {t("quote.breaks.done")}
+            </s-button>
+            <s-button slot="secondary-actions" commandFor="price-breaks-modal" command="--hide">
+              {t("quote.breaks.cancel")}
+            </s-button>
+          </s-modal>
         )}
 
         <s-grid gridTemplateColumns="1fr 1fr" gap="base">
@@ -882,6 +1244,19 @@ function LinesSection({
             <s-text>{t("quote.totals.list", { amount: version.listTotal })}</s-text>
             <s-text>{t("quote.totals.discounts", { amount: version.discountTotal })}</s-text>
             <s-text type="strong">{t("quote.totals.total", { amount: version.total })}</s-text>
+            {version.margin && !dirty && (
+              <s-text>
+                {version.margin.pct === null
+                  ? t("quote.totals.marginNone")
+                  : t("quote.totals.margin", { pct: version.margin.pct, profit: version.margin.profit })}
+                {version.margin.pct !== null && version.margin.linesWithCost < version.margin.lines
+                  ? ` ${t("quote.totals.marginPartial", { count: version.margin.linesWithCost, lines: version.margin.lines })}`
+                  : ""}
+              </s-text>
+            )}
+            {costs.otherCurrency && (
+              <s-text color="subdued">{t("quote.totals.marginOtherCurrency", costs.otherCurrency)}</s-text>
+            )}
             {dirty && <s-text color="subdued">{t("quote.totals.unsaved")}</s-text>}
           </s-stack>
         </s-grid>
@@ -917,29 +1292,36 @@ function ApprovalSection({
   const { t } = useTranslation();
   const [comment, setComment] = useState("");
   return (
-    <s-section heading={t("quote.approval.title")}>
+    <s-section heading={t(approval.level === 2 ? "quote.approval.ownerTitle" : "quote.approval.title")}>
       <s-stack direction="block" gap="base">
         {approval.requestedBy && <s-text>{t("quote.approval.requestedBy", { name: approval.requestedBy })}</s-text>}
+        {approval.firstApprover && <s-text>{t("quote.approval.firstApprover", { name: approval.firstApprover })}</s-text>}
         <s-unordered-list>
           {approval.reasons.map((reason) => (
             <s-list-item key={reason.code}>{t(`approval.reasons.${reason.code}`, { detail: reason.detail })}</s-list-item>
           ))}
         </s-unordered-list>
-        <s-text-area
-          label={t("quote.approval.comment")}
-          details={t("quote.approval.commentHelp")}
-          value={comment}
-          maxLength={2000}
-          onInput={(event) => setComment(event.currentTarget.value)}
-        ></s-text-area>
-        <s-stack direction="inline" gap="base">
-          <s-button variant="primary" onClick={() => onDecide("approve", { comment })} {...(busy ? { loading: true } : {})}>
-            {t("quote.approval.approve")}
-          </s-button>
-          <s-button tone="critical" onClick={() => onDecide("reject", { comment })} {...(busy ? { loading: true } : {})}>
-            {t("quote.approval.reject")}
-          </s-button>
-        </s-stack>
+        {approval.decide === "self" ? (
+          <s-text>{t(approval.selfRequested ? "approval.errors.selfApproval" : "approval.errors.secondApprover")}</s-text>
+        ) : (
+          <>
+            <s-text-area
+              label={t("quote.approval.comment")}
+              details={t("quote.approval.commentHelp")}
+              value={comment}
+              maxLength={2000}
+              onInput={(event) => setComment(event.currentTarget.value)}
+            ></s-text-area>
+            <s-stack direction="inline" gap="base">
+              <s-button variant="primary" onClick={() => onDecide("approve", { comment })} {...(busy ? { loading: true } : {})}>
+                {t("quote.approval.approve")}
+              </s-button>
+              <s-button tone="critical" onClick={() => onDecide("reject", { comment })} {...(busy ? { loading: true } : {})}>
+                {t("quote.approval.reject")}
+              </s-button>
+            </s-stack>
+          </>
+        )}
       </s-stack>
     </s-section>
   );
@@ -1071,6 +1453,64 @@ const changedFields = (change: VersionChange, t: (key: string, values: Record<st
   if (parts.length === 0) parts.push(t("quote.versions.lineTotal", { before: before.lineTotal, after: after.lineTotal }));
   return parts.join(", ");
 };
+
+// M12.5: the thread with the buyer. Staff write while the quote is SENT; Shopify's invoice email tells the buyer.
+function MessagesSection({ messages, canWrite }: { messages: LoaderData["messages"]; canWrite: boolean }) {
+  const { t } = useTranslation();
+  const fetcher = useFetcher<typeof action>();
+  const [body, setBody] = useState("");
+  const result = fetcher.state === "idle" ? fetcher.data : undefined;
+  const sent = result?.ok === true && result.data.intent === "message";
+  useEffect(() => {
+    if (sent) setBody("");
+  }, [sent]);
+  return (
+    <s-section heading={t("quote.messages.title")}>
+      <s-stack direction="block" gap="base">
+        {messages.length === 0 ? (
+          <s-paragraph color="subdued">{t("quote.messages.empty")}</s-paragraph>
+        ) : (
+          messages.map((message) => (
+            <s-box key={message.id} padding="small-200" borderWidth="base" borderRadius="base">
+              <s-stack direction="block" gap="small-300">
+                <s-text color="subdued">
+                  {t("quote.messages.meta", { who: message.author ?? t("quote.messages.buyer"), at: message.at })}
+                </s-text>
+                {/* One paragraph per line: the web component collapses line breaks. */}
+                {message.body.split("\n").map((line, index) => (
+                  <s-paragraph key={index}>{line}</s-paragraph>
+                ))}
+              </s-stack>
+            </s-box>
+          ))
+        )}
+        {canWrite && (
+          <fetcher.Form method="post">
+            <input type="hidden" name="intent" value="message" />
+            <s-stack direction="block" gap="base">
+              <s-text-area
+                label={t("quote.messages.label")}
+                details={t("quote.messages.help")}
+                name="body"
+                value={body}
+                maxLength={1000}
+                rows={3}
+                onInput={(event) => setBody(event.currentTarget.value)}
+              ></s-text-area>
+              <ErrorBanner result={result} />
+              {sent && result.data.emailError && (
+                <s-banner tone="warning">{t(`quote.messages.${result.data.emailError}`)}</s-banner>
+              )}
+              <s-button type="submit" variant="primary" disabled={!body.trim()} {...(fetcher.state !== "idle" ? { loading: true } : {})}>
+                {t("quote.messages.send")}
+              </s-button>
+            </s-stack>
+          </fetcher.Form>
+        )}
+      </s-stack>
+    </s-section>
+  );
+}
 
 function HistorySection({ history }: { history: LoaderData["history"] }) {
   const { t } = useTranslation();

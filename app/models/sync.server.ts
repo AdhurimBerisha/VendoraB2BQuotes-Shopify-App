@@ -36,26 +36,28 @@ type QuoteWithVersion = Prisma.QuoteGetPayload<{ include: { currentVersion: { in
 
 const system = (shop: string, reason: string): SystemActor => ({ type: "SYSTEM", shop, reason });
 
-// syncStatus → QUEUED, and the job, in one transaction: a QUEUED quote always has a job.
-// A SYNCED quote may be synced again (draftOrderUpdate).
+// syncStatus → QUEUED, and the job, inside the caller's transaction: a QUEUED quote always has a job.
+// A SYNCED quote may be synced again (draftOrderUpdate). Call getBoss() before the transaction (see enqueue).
+const queueSync = async (tx: Prisma.TransactionClient, actor: Actor, quoteId: string, send?: { message: string }) => {
+  const { count } = await tx.quote.updateMany({
+    where: {
+      id: quoteId,
+      shop: actor.shop,
+      syncStatus: { in: ["NONE", "FAILED", "SYNCED", "NEEDS_ATTENTION"] },
+    },
+    data: { syncStatus: "QUEUED", syncError: null },
+  });
+  if (count !== 1) throw new ConflictError("sync.errors.alreadyRunning");
+  const job: SyncJob = { shop: actor.shop, quoteId, op: "upsert", send };
+  await enqueue("sync-draft-order", job, { singletonKey: quoteId, tx });
+  await audit(tx, actor, quoteId, "sync.requested", { send: !!send });
+};
+
 const requestSync = async (actor: Actor, quoteId: string, send?: { message: string }) => {
   requirePermission(actor, "quote.send");
   await assertB2b(actor.shop); // M5.3: without B2B every draft order for a company fails
   await getBoss(); // start pg-boss outside the transaction (see enqueue)
-  await db.$transaction(async (tx) => {
-    const { count } = await tx.quote.updateMany({
-      where: {
-        id: quoteId,
-        shop: actor.shop,
-        syncStatus: { in: ["NONE", "FAILED", "SYNCED", "NEEDS_ATTENTION"] },
-      },
-      data: { syncStatus: "QUEUED", syncError: null },
-    });
-    if (count !== 1) throw new ConflictError("sync.errors.alreadyRunning");
-    const job: SyncJob = { shop: actor.shop, quoteId, op: "upsert", send };
-    await enqueue("sync-draft-order", job, { singletonKey: quoteId, tx });
-    await audit(tx, actor, quoteId, "sync.requested", { send: !!send });
-  });
+  await db.$transaction((tx) => queueSync(tx, actor, quoteId, send));
   logger.info({ shop: actor.shop, quoteId, send: !!send }, "sync queued");
 };
 
@@ -143,7 +145,12 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: 
   const shop = await db.shop.findUniqueOrThrow({ where: { id: quote.shop } });
   const location = await getCompanyLocation(admin, quote.companyLocationId);
   if (!location) throw new ShopifyUserErrors(["Company location no longer exists"]);
-  const input = drafts.draftOrderInput({ quote, version, location, shop });
+  // M10.4: the template's type decides whether Shopify needs an issue date.
+  const paymentTermsType = quote.paymentTermsTemplateId
+    ? ((await drafts.getPaymentTermsTemplates(admin)).find((template) => template.id === quote.paymentTermsTemplateId)
+        ?.paymentTermsType ?? null)
+    : null;
+  const input = drafts.draftOrderInput({ quote, version, location, shop, paymentTermsType });
 
   let draftOrderId = quote.draftOrderId;
   let adopted = false;
@@ -361,5 +368,5 @@ const giveUpInvoice = async (job: SendInvoiceJob, error: string) => {
   });
 };
 
-export { STALE_MS, SyncInFlight, giveUpInvoice, giveUpSync, requestSync, runSendInvoice, runSync, sendQuote };
+export { STALE_MS, SyncInFlight, giveUpInvoice, giveUpSync, queueSync, requestSync, runSendInvoice, runSync, sendQuote };
 export type { SendInvoiceJob, SyncJob };

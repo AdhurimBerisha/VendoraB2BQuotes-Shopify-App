@@ -1,10 +1,15 @@
 {
-  "nav": { "dashboard": "Dashboard", "quotes": "Quotes", "jobs": "Jobs", "settings": "Settings", "help": "Help" },
+  "nav": { "dashboard": "Dashboard", "quotes": "Quotes", "jobs": "Jobs", "settings": "Settings", "help": "Help", "reports": "Reports" },
   "common": { "save": "Save" },
   "roles": { "OWNER": "Owner", "MANAGER": "Manager", "REP": "Sales rep", "VIEWER": "Viewer" },
   "errors": {
     "notFound": "We couldn't find that.",
     "forbidden": "You don't have permission to do that.",
+    "pageForbiddenTitle": "No access to this page",
+    "pageForbidden": "Your role doesn't include this page. If you need it, ask the store owner to change your role in Settings.",
+    "pageNotFoundTitle": "Page not found",
+    "pageNotFound": "We couldn't find this page. It may have been deleted, or the link is wrong.",
+    "backToDashboard": "Back to the dashboard",
     "conflict": "Something changed while you were working. Reload and try again.",
     "invalidInput": "Please check these fields: {{fields}}",
     "unexpected": "Something went wrong. Error id: {{id}}"
@@ -27,6 +32,40 @@
     "nothingExpiring": "No quotes expire in the next 3 days.",
     "expiresOn": "expires {{date}}"
   },
+  "reports": {
+    "title": "Reports",
+    "from": "From",
+    "to": "To",
+    "currency": "Currency",
+    "apply": "Show",
+    "explain": "Quotes first sent in this period, in shop time. Won means ordered. Totals are the current version, before tax and shipping. Quotes in other currencies are in their own report.",
+    "empty": "No quotes in this currency were sent in this period.",
+    "none": "–",
+    "wonWithRate": "{{count}} ({{rate}} %)",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "byMonth": "By month sent",
+    "byRep": "By sales rep",
+    "byCompany": "By company",
+    "byReason": "Lost quotes by reason",
+    "unassigned": "Unassigned",
+    "moreCompanies_one": "{{count}} more company not shown (the 50 with the most quotes sent are listed).",
+    "moreCompanies_other": "{{count}} more companies not shown (the 50 with the most quotes sent are listed).",
+    "columns": {
+      "month": "Month",
+      "rep": "Sales rep",
+      "company": "Company",
+      "sent": "Sent",
+      "won": "Won",
+      "winRate": "Win rate",
+      "quoted": "Quoted",
+      "wonTotal": "Won value",
+      "discount": "Avg. discount",
+      "medianDays": "Median days to order",
+      "reason": "Reason",
+      "declined": "Declined"
+    }
+  },
   "quotes": {
     "title": "Quotes",
     "new": "New quote",
@@ -44,7 +83,66 @@
       "status": "Status",
       "total": "Total",
       "rep": "Sales rep",
-      "updated": "Updated"
+      "updated": "Updated",
+      "next": "Next"
+    },
+    "next": {
+      "attention": "Needs attention",
+      "yourApproval": "Needs your approval",
+      "waitingApproval": "Waiting for approval",
+      "readyToSend": "Ready to send",
+      "expires_zero": "Expires today",
+      "expires_one": "Expires tomorrow",
+      "expires_other": "Expires in {{count}} days",
+      "viewed_zero": "Buyer viewed today",
+      "viewed_one": "Buyer viewed yesterday",
+      "viewed_other": "Buyer viewed {{count}} days ago",
+      "notOpened": "Not opened yet"
+    },
+    "bulk": {
+      "selectAll": "Select all quotes on this page",
+      "select": "Select {{quote}}",
+      "selected": "{{count}} of {{total}} selected",
+      "assign": "Reassign",
+      "expiry": "Change expiry",
+      "export": "Export selected",
+      "cancel": "Cancel quotes",
+      "assignHeading_one": "Reassign {{count}} quote",
+      "assignHeading_other": "Reassign {{count}} quotes",
+      "assignTo": "Sales rep",
+      "assignConfirm": "Reassign",
+      "expiryHeading_one": "Change the expiry of {{count}} quote",
+      "expiryHeading_other": "Change the expiry of {{count}} quotes",
+      "expiryBody": "Only open quotes (draft, waiting for approval, approved, sent) get a new expiry; the others are skipped. Days count from each quote’s current expiry, or from today if it has none or it has passed.",
+      "extendDays": "Extend by days",
+      "extendConfirm": "Extend",
+      "expireOn": "Or set the expiry to",
+      "expireOnConfirm": "Set date",
+      "cancelHeading_one": "Cancel {{count}} quote",
+      "cancelHeading_other": "Cancel {{count}} quotes",
+      "cancelBody": "Cancelled quotes can’t be reopened. Their draft orders are deleted in Shopify. Ordered and already cancelled quotes, and quotes you may not cancel, are skipped.",
+      "cancelConfirm": "Cancel quotes",
+      "result_one": "{{count}} quote done",
+      "result_other": "{{count}} quotes done",
+      "resultSkipped": "{{done}} done, {{skipped}} skipped. {{reasons}}"
+    },
+    "views": {
+      "all": "All",
+      "mine": "My quotes",
+      "action": "Needs my action",
+      "expiring": "Expiring this week",
+      "notViewed": "Sent, not opened",
+      "save": "Save view",
+      "saveHeading": "Save this view",
+      "saveBody": "Saves the current search and filters as a button above the list. Only you see it.",
+      "name": "View name",
+      "saveConfirm": "Save view",
+      "delete": "Delete view “{{name}}”",
+      "errors": {
+        "name": "Give the view a name of up to {{max}} characters.",
+        "noFilters": "Choose a search or filter first: “All” already shows every quote.",
+        "tooMany": "You can save up to {{max}} views. Delete one first."
+      }
     }
   },
   "newQuote": {
@@ -69,6 +167,8 @@
       "save": "Save date"
     },
     "expires": "Expires {{date}}",
+    "views": "Viewed {{count}}× · last {{at}}",
+    "notViewed": "Not opened yet",
     "status": {
       "DRAFT": "Draft",
       "PENDING_APPROVAL": "Pending approval",
@@ -83,12 +183,22 @@
       "submit": "Submit",
       "revise": "Revise (new version)",
       "duplicate": "Duplicate",
-      "import": "Import CSV",
+      "import": "Import lines",
       "cancel": "Cancel quote",
       "pdf": "Download PDF"
     },
     "duplicateDropped_one": "{{count}} line was left out: its product no longer exists.",
     "duplicateDropped_other": "{{count}} lines were left out: their products no longer exist.",
+    "paymentTerms": {
+      "label": "Payment terms",
+      "none": "None (Shopify's default)",
+      "help": "Starts with the company location's terms. Goes to the draft order and the buyer's invoice.",
+      "deposit": "Deposit at checkout (%)",
+      "depositHelp": "Optional, 1–99. Needs payment terms.",
+      "save": "Save payment terms",
+      "value": "Payment terms: {{terms}}",
+      "valueDeposit": "Payment terms: {{terms}} · {{pct}} % deposit at checkout"
+    },
     "poNumber": {
       "label": "PO number",
       "help": "The buyer's purchase order number. It goes on the Shopify order. The buyer can also add it before paying.",
@@ -132,6 +242,10 @@
       "priceError": "Amount like 12.50",
       "discountError": "Percent from 0 to 100",
       "afterSave": "After saving",
+      "cost": "Cost",
+      "costFor": "Cost for {{product}}",
+      "noCost": "No cost in Shopify",
+      "margin": "Margin",
       "quoteDiscount": "Quote discount (%)",
       "quoteDiscountValue": "Quote discount: {{value}} %",
       "add": "Add products",
@@ -146,17 +260,43 @@
         "body": "Your changes are not saved. Reload to see the latest lines (your changes are discarded), or save yours over theirs.",
         "reload": "Reload latest",
         "overwrite": "Save mine anyway"
-      }
+      },
+      "priceBreaksFor": "Price breaks for {{product}}",
+      "priceBreaksValue": "Price breaks: {{breaks}}",
+      "lineType": "Line type",
+      "lineTypeFor": "Line type for {{product}}",
+      "required": "Required",
+      "optional": "Optional",
+      "alternative": "Alternative {{group}}",
+      "notChosen": "Not chosen",
+      "choicesHelp": "Totals count the required lines and the first line of each alternative group. Optional lines aren't included until the buyer picks them. The buyer chooses on the quote page before accepting."
+    },
+    "breaks": {
+      "heading": "Price breaks: {{product}}",
+      "help": "A lower unit price from a quantity on. The buyer sees every break on the quote; the price for the quoted quantity goes on the draft order. A reached break replaces Your price. Leave empty to use the catalog's price breaks from Shopify.",
+      "fromQuantity": "From quantity",
+      "unitPrice": "Unit price",
+      "quantityError": "Whole number from 2 to 100,000, once per line",
+      "add": "Add break",
+      "remove": "Remove break",
+      "done": "Done",
+      "cancel": "Cancel"
     },
     "totals": {
       "list": "Catalog total: {{amount}}",
       "discounts": "Discounts: {{amount}}",
       "total": "Total before tax and shipping: {{amount}}",
-      "unsaved": "Unsaved changes: totals update when you save."
+      "unsaved": "Unsaved changes: totals update when you save.",
+      "margin": "Margin: {{pct}} % ({{profit}} profit)",
+      "marginNone": "Margin: no product costs in Shopify",
+      "marginPartial": "over {{count}} of {{lines}} lines; the others have no cost",
+      "marginOtherCurrency": "Margin not available: product costs are in {{costs}}, this quote is in {{quote}}."
     },
     "approval": {
       "title": "Approval",
+      "ownerTitle": "Owner sign-off",
       "requestedBy": "Requested by {{name}}",
+      "firstApprover": "Approved by {{name}}; an owner must also approve it.",
       "comment": "Comment",
       "commentHelp": "Required when rejecting.",
       "approve": "Approve",
@@ -191,10 +331,34 @@
       "discount": "discount {{before}} % → {{after}} %",
       "lineTotal": "line total {{before}} → {{after}}"
     },
+    "messages": {
+      "title": "Messages",
+      "empty": "No messages yet.",
+      "buyer": "Buyer",
+      "meta": "{{who}} · {{at}}",
+      "label": "Message to the buyer",
+      "help": "The buyer gets it in an email from your store, with a link to reply.",
+      "send": "Send to buyer",
+      "emailFailed": "Message saved, but the email to the buyer failed. Try again later, or contact the buyer another way.",
+      "emailNoAddress": "Message saved, but the buyer has no email address, so no email was sent.",
+      "invalid": "Write a message of up to 1000 characters.",
+      "closed": "Messages can be written while the quote is sent and waiting for the buyer.",
+      "rateLimited": "Too many messages. Wait a while, then try again.",
+      "emailSubject": "Message about quote {{label}}",
+      "emailReply": "View the quote and reply"
+    },
     "history": {
       "title": "History",
       "row": "{{at}} · {{who}} · {{what}}",
       "actors": { "STAFF": "Staff", "CUSTOMER": "Customer", "SYSTEM": "Vendora", "WEBHOOK": "Shopify" }
+    },
+    "declineReasons": {
+      "PRICE": "Price too high",
+      "LEAD_TIME": "Delivery time too long",
+      "WENT_ELSEWHERE": "Bought elsewhere",
+      "NO_LONGER_NEEDED": "No longer needed",
+      "OTHER": "Other",
+      "NONE": "No reason given"
     },
     "errors": {
       "locationNotFound": "Company location not found.",
@@ -210,15 +374,27 @@
       "invalidDate": "Choose a valid date.",
       "expiryInPast": "The expiry date can't be in the past.",
       "poNumberTooLong": "The PO number can be at most {{max}} characters.",
-      "poNumberClosed": "The PO number can't be changed once the quote is ordered, declined, expired or cancelled."
+      "poNumberClosed": "The PO number can't be changed once the quote is ordered, declined, expired or cancelled.",
+      "depositRange": "The deposit must be a whole number from 1 to 99 %.",
+      "depositNeedsTerms": "A deposit needs payment terms.",
+      "unknownTerms": "Choose payment terms from the list.",
+      "termsCantBeRemoved": "Shopify can't remove payment terms from a draft order that already has them. Choose other terms, for example Due on receipt.",
+      "termsLocked": "Payment terms can only be changed while the quote is a draft. Revise it first.",
+      "cantAssign": "Quotes can only be assigned to team members who aren’t viewers.",
+      "groupTooSmall": "Each alternative group needs at least two lines.",
+      "allOptional": "At least one line must not be optional.",
+      "tooManyChoices": "Too many combinations for the buyer (at most 256). Use fewer optional lines or smaller alternative groups."
     }
   },
   "history": {
     "quote": {
       "created": "created the quote",
       "lines_saved": "saved the lines",
+      "lines_chosen": "picked their optional and alternative lines",
+      "message": "wrote a message",
       "submitted": "submitted for approval",
       "approved": "approved",
+      "escalated": "approved and passed it to an owner for sign-off",
       "rejected": "rejected",
       "revised": "started a new version",
       "duplicated": "duplicated the quote",
@@ -228,9 +404,14 @@
       "expired": "the quote expired",
       "expiry_changed": "changed the expiry date",
       "expiry_reminded": "sent the expiry reminder",
+      "viewed": "opened the quote",
+      "follow_up": "sent a follow-up reminder",
       "declined": "the buyer declined the quote",
       "changes_requested": "the buyer asked for changes",
-      "po_number_set": "set the PO number"
+      "po_number_set": "set the PO number",
+      "payment_terms_set": "set the payment terms",
+      "assigned": "reassigned the quote",
+      "requested_again": "the buyer asked for this quote again"
     },
     "sync": {
       "requested": "asked to sync with Shopify",
@@ -244,7 +425,7 @@
     "attention": { "raised": "flagged a problem", "resolved": "resolved a problem" },
     "job": { "retried": "retried failed background work" },
     "invoice": { "failed": "the invoice couldn't be sent" },
-    "import": { "committed": "imported lines from a CSV file" }
+    "import": { "committed": "imported lines" }
   },
   "problems": {
     "QTY_BELOW_MIN": "Below the minimum quantity",
@@ -260,13 +441,18 @@
     "errors": {
       "commentRequired": "Add a comment explaining the rejection.",
       "nothingPending": "There's nothing to approve.",
-      "selfApproval": "Someone else must approve your quote."
+      "selfApproval": "Someone else must approve your quote.",
+      "secondApprover": "You approved the first step; another owner must give the sign-off.",
+      "ownerLevel": "Only an owner can give the owner sign-off."
     },
     "reasons": {
       "ALWAYS": "All quotes need approval",
       "DISCOUNT_OVER": "Discount {{detail}}",
+      "MARGIN_UNDER": "Margin below {{detail}}",
       "TOTAL_OVER": "Total {{detail}}",
       "NO_THRESHOLD_FOR_CURRENCY": "No approval limit set for {{detail}}",
+      "OWNER_DISCOUNT_OVER": "Owner sign-off: discount {{detail}}",
+      "OWNER_TOTAL_OVER": "Owner sign-off: total {{detail}}",
       "LINE_PRICE_OVERRIDE_BELOW_CATALOG": "A line is priced below the catalog {{detail}}"
     }
   },
@@ -329,6 +515,7 @@
       "privacy": "Privacy request",
       "send-email": "Email",
       "expire-quotes": "Expire quotes",
+      "follow-ups": "Follow-up reminders",
       "reconcile-all": "Nightly check (all shops)",
       "reconcile": "Nightly check with Shopify"
     }
@@ -346,6 +533,12 @@
       "file": "CSV file",
       "check": "Check file",
       "template": "Download template"
+    },
+    "paste": {
+      "title": "Or paste rows from a spreadsheet",
+      "help": "Copy the cells from Excel or Google Sheets and paste them here: SKU, then quantity, then price and discount if you have them. A header row is optional. The rows are checked like a file.",
+      "label": "Rows",
+      "check": "Check rows"
     },
     "checking": {
       "label": "Checking the file",
@@ -399,7 +592,8 @@
       "button_other": "Add {{count}} lines"
     },
     "errors": {
-      "missingColumns": "The file needs at least SKU and quantity columns.",
+      "missingColumns": "SKU and quantity columns are needed: a header row naming them, or rows that start with the SKU, then the quantity.",
+      "noRows": "Paste at least one row.",
       "tooManyRows": "Up to {{max}} rows per file.",
       "tooLarge": "Files can be up to {{maxMb}} MB.",
       "noFile": "Choose a CSV file.",
@@ -434,12 +628,31 @@
       "csv": "CSV format and examples"
     }
   },
-  "team": { "errors": { "lastOwner": "There must be at least one owner." } },
+  "team": {
+    "errors": {
+      "lastOwner": "There must be at least one owner.",
+      "discountLimit": "The discount limit must be between 0 and 100 %."
+    }
+  },
+  "flow": {
+    "errors": {
+      "badLocation": "Company location ID must be a company location's ID, like 123456789 or gid://shopify/CompanyLocation/123456789.",
+      "locationNotFound": "No company location has this ID.",
+      "contactNotFound": "The company contact wasn't found.",
+      "contactNotInCompany": "The company contact doesn't belong to the company of this location.",
+      "tooManyLines": "Lines can have at most {{max}} products.",
+      "badLine": "Line {{line}} (\"{{text}}\") should be \"SKU, quantity\" with a quantity from 1 to 100,000.",
+      "unknownSkus": "No product has SKU {{skus}}.",
+      "sharedSkus": "Several products have SKU {{skus}}; use the variant ID (gid://shopify/ProductVariant/…) instead."
+    }
+  },
   "pdf": {
     "title": "Quote {{number}}",
     "version": "Version {{version}}",
     "issued": "Issued {{date}}",
     "validUntil": "Valid until {{date}}",
+    "paymentTerms": "Payment terms: {{terms}}",
+    "paymentTermsDeposit": "Payment terms: {{terms}} · {{pct}} % deposit at checkout",
     "poNumber": "PO number: {{po}}",
     "preparedFor": "Prepared for",
     "shipTo": "Ship to",
@@ -454,6 +667,7 @@
     "discounts": "Discounts",
     "totalExclTax": "Total (excl. tax and shipping)",
     "taxNote": "Taxes and shipping are calculated at checkout.",
+    "choicesNote": "The total counts the chosen lines. Optional and alternative lines marked \"not chosen\" are left out.",
     "notes": "Notes",
     "terms": "Terms",
     "page": "Page {{page}} of {{pages}}"
@@ -477,10 +691,13 @@
         "quoteViewed": "A buyer opened my quote",
         "quoteOrdered": "A buyer ordered my quote",
         "expiringSoon": "My quote expires in 3 days",
+        "followUpNotViewed": "My sent quote wasn't opened (follow-up setting)",
+        "followUpNotOrdered": "My opened quote wasn't ordered (follow-up setting)",
         "needsAttention": "A quote needs attention (managers)",
         "quoteDeclined": "A buyer declined my quote",
         "changesRequested": "A buyer asked for changes to my quote",
-        "quoteRequested": "A new quote request came in (managers)"
+        "quoteRequested": "A new quote request came in (managers)",
+        "buyerMessage": "A buyer wrote a message on my quote"
       }
     },
     "errors": {
@@ -495,6 +712,9 @@
       "nextNumber": "Next quote number",
       "nextNumberHelp": "Can only go up, so numbers are never reused.",
       "expiryDays": "Quotes expire after (days)",
+      "followUpNotViewedDays": "Remind the rep when a sent quote isn't opened after (days)",
+      "followUpNotOrderedDays": "Remind the rep when an opened quote isn't ordered after (days)",
+      "followUpHelp": "Empty = off. Counted in the shop's time zone; once per send.",
       "reserveInventory": "Reserve stock while a quote is open",
       "reserveInventoryHelp": "Draft orders hold the items until the quote expires.",
       "importSubmittedDrafts": "Turn company draft orders into quotes",
@@ -516,24 +736,31 @@
     },
     "team": {
       "title": "Team",
-      "help": "Staff appear here after they open Vendora once. Owners manage settings and roles, managers approve quotes, sales reps create and send them, viewers can only look.",
+      "help": "Staff appear here after they open Vendora once. Owners manage settings and roles, managers approve quotes, sales reps create and send them, viewers can only look. A discount limit replaces the shop's \"maximum discount without approval\" for quotes that person submits; leave it empty to use the shop's.",
       "name": "Name",
       "email": "Email",
-      "role": "Role",
       "lastSeen": "Last seen",
-      "roleFor": "Role for {{name}}"
+      "roleFor": "Role for {{name}}",
+      "roleAndLimit": "Role and discount limit",
+      "discountLimitFor": "Discount limit for {{name}} (%)",
+      "discountLimitPlaceholder": "Shop's limit"
     },
     "approvals": {
       "title": "Approval rules",
       "help": "A submitted quote needs a manager's approval when it breaks any of these rules. Quotes in a currency without a limit always need approval.",
       "maxDiscount": "Maximum discount without approval (%)",
       "maxDiscountHelp": "Compared with the catalog price total. Leave empty for no limit.",
+      "minMargin": "Minimum margin without approval (%)",
+      "minMarginHelp": "From the product costs in Shopify. Only quotes in {{currency}} (your costs' currency) are checked, and lines without a cost don't count. Leave empty for no limit.",
       "maxTotalTitle": "Maximum quote total per currency",
       "currency": "Currency",
       "currencyHelp": "Add a currency, e.g. CAD",
       "maxTotal": "Maximum total",
       "alwaysRequire": "Always require approval",
       "differentApprover": "The approver must be a different person than the requester",
+      "ownerTitle": "Also needs an owner",
+      "ownerHelp": "Over these limits a quote needs two approvals: a manager's, then an owner's. With the rule above on, they must be two different people and neither can be the requester. Leave empty for no owner sign-off; a currency without a total here has none for totals.",
+      "ownerMaxDiscount": "Discount above which an owner must also approve (%)",
       "save": "Save approval rules"
     }
   },
@@ -546,23 +773,46 @@
     "quoteViewed": { "subject": "Viewed: {{quoteLabel}}", "body": "The buyer opened {{quoteLabel}}.", "action": "Open quote" },
     "quoteOrdered": { "subject": "Ordered: {{quoteLabel}}", "body": "The buyer completed checkout for {{quoteLabel}}.", "action": "Open quote" },
     "expiringSoon": { "subject": "Expires {{date}}: {{quoteLabel}}", "body": "{{quoteLabel}} expires on {{date}}. Extend the date or follow up with the buyer.", "action": "Open quote" },
+    "followUpNotViewed": { "subject": "Not opened yet: {{quoteLabel}}", "body": "{{quoteLabel}} was sent on {{date}} and the buyer hasn't opened it yet. A quick call or email may help.", "action": "Open quote" },
+    "followUpNotOrdered": { "subject": "Opened, not ordered: {{quoteLabel}}", "body": "The buyer opened {{quoteLabel}} on {{date}} but hasn't ordered yet. Follow up while it's fresh.", "action": "Open quote" },
     "needsAttention": { "subject": "Needs attention: {{quoteLabel}}", "body": "Something on {{quoteLabel}} needs a person to look at it. Open the quote to see what to fix.", "action": "Open quote" },
-    "quoteDeclined": { "subject": "Declined: {{quoteLabel}}", "body": "The buyer declined {{quoteLabel}}. Their reason:", "action": "Open quote" },
+    "quoteDeclined": { "subject": "Declined: {{quoteLabel}}", "body": "The buyer declined {{quoteLabel}}. Reason: {{declineReason}}.", "action": "Open quote" },
     "changesRequested": { "subject": "Changes requested: {{quoteLabel}}", "body": "The buyer asked for changes to {{quoteLabel}}. Start a new version to answer them. Their message:", "action": "Open quote" },
+    "buyerMessage": { "subject": "New message on {{quoteLabel}}", "body": "The buyer wrote a message on {{quoteLabel}}:", "action": "Open quote" },
     "quoteRequested": { "subject": "New quote request: {{quoteLabel}}", "body": "A buyer asked for a quote from the store. It is now {{quoteLabel}}, a draft quote with no one assigned. Check the prices, then submit it.", "action": "Open quote" }
   },
   "publicQuote": {
     "title": "Quote {{number}} – version {{version}}",
     "skip": "Skip to quote",
     "superseded": "This quote was updated. Check your email for the latest version.",
+    "priceBreaks": "Price breaks: {{breaks}}",
     "validUntil": "Valid until {{date}}",
+    "paymentTerms": "Payment terms: {{terms}}",
+    "paymentTermsDeposit": "Payment terms: {{terms}} · {{pct}} % deposit at checkout",
     "linesCaption": "Quote lines",
     "total": "Total (excl. tax and shipping)",
+    "quoteDiscount": "Quote discount",
     "note": "Note",
     "downloadPdf": "Download PDF",
     "accept": "Review and accept",
     "poNumber": "Your PO number (optional)",
+    "optional": "Optional",
+    "option": "Option {{group}}",
+    "notChosen": "not chosen",
+    "messages": {
+      "title": "Messages",
+      "empty": "No messages yet. Ask the seller a question here.",
+      "you": "You",
+      "label": "Your message",
+      "send": "Send message",
+      "sent": "Message sent.",
+      "limited": "Too many messages. Wait a while, then try again.",
+      "closed": "This quote isn't open for messages any more."
+    },
+    "choiceHelp": "Tick the optional items you want and pick one item from each option group. The total updates as you choose.",
     "errors": {
+      "choiceFailed": "We couldn't update your order. Try again in a minute.",
+      "badChoice": "Pick one item from each option group.",
       "notFound": "This quote link doesn't work. It may have expired or been mistyped. Ask the seller for a new link.",
       "rateLimited": "Too many requests. Wait a minute, then try again.",
       "failed": "Something went wrong. Try again later."

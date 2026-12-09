@@ -1,12 +1,19 @@
 import { logger } from "../lib/logger.server";
+import type { QuoteLine } from "@prisma/client";
 import db from "../db.server";
+import { getBoss } from "../jobs/queue.server";
+import { ConflictError, UserError } from "../lib/errors";
+import { getDraftOrder } from "../shopify/draft-orders.server";
 import { clientIp, rateLimit } from "../lib/rate-limit.server";
 import { verifyQuoteToken } from "../lib/signed-token.server";
 import { unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
 import { audit } from "./audit.server";
+import { postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
+import { buyerSelection, storedPriced, totals } from "./pricing";
 import { savePoNumber } from "./quote.server";
+import { queueSync, runSync } from "./sync.server";
 
 // Headers for every /q/* response: not indexed, the token never leaks in a Referer to another site,
 // not cached, no MIME sniffing. same-origin, not no-referrer: with no-referrer browsers send
@@ -17,6 +24,9 @@ const PUBLIC_HEADERS = {
   "Referrer-Policy": "same-origin",
   "Cache-Control": "private, no-store",
 };
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 
 // Bad, expired and unknown links all get the same 404, so nothing leaks.
 const notFound = () => new Response("Not found", { status: 404, headers: PUBLIC_HEADERS });
@@ -52,33 +62,126 @@ const findPublicQuote = async (request: Request, token: string) => {
   return { quote, version, shop, superseded };
 };
 
-// One "viewed" event (and email to the rep) per quote per day.
+type ViewSource = "page" | "pdf" | "account";
+
+// M10.3: at most one "viewed" event per quote per hour (so "Viewed 4×" means something), and the
+// rep's email at most once a day. Whoever opens it acts for the quote's contact.
 const recordView = async (
   quote: { id: string; shop: string; contactCustomerId: string | null; assignedToUserId: bigint | null },
   version: number,
+  source: ViewSource,
 ) => {
-  const since = new Date(Date.now() - 86_400_000);
-  const seen = await db.auditEvent.findFirst({
-    where: { shop: quote.shop, quoteId: quote.id, action: "quote.viewed", createdAt: { gte: since } },
-    select: { id: true },
+  const now = Date.now();
+  const last = await db.auditEvent.findFirst({
+    where: { shop: quote.shop, quoteId: quote.id, action: "quote.viewed", createdAt: { gte: new Date(now - DAY_MS) } },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true },
   });
-  if (seen) return;
+  if (last && now - last.createdAt.getTime() < HOUR_MS) return;
   const actor = { type: "CUSTOMER" as const, shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
-  await audit(db, actor, quote.id, "quote.viewed", { version });
-  await notify(db, quote.shop, "quoteViewed", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
+  await audit(db, actor, quote.id, "quote.viewed", { version, source });
+  if (!last) await notify(db, quote.shop, "quoteViewed", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
 };
 
-// M9.3: "Review and accept" on the public page saves the PO number (if changed), then the buyer goes
-// to Shopify's checkout. Returns where to send them: the checkout, or back to the page if it closed.
-const acceptPublicQuote = async (request: Request, token: string, poNumber: string) => {
-  const { quote, superseded } = await findPublicQuote(request, token);
+type PublicQuote = Awaited<ReturnType<typeof findPublicQuote>>;
+
+// M12.4: the buyer's optional / alternative picks. Saved on the sent version, its totals recomputed, and the
+// draft order rebuilt right away (the queued job finds it done). Returns the checkout link, or null when
+// Shopify couldn't take it (staff get the attention item). An unchanged choice just returns the link.
+const chooseLines = async ({ quote, version }: PublicQuote, actor: CustomerActor, picked: string[]) => {
+  const selection = buyerSelection(version.lines, picked);
+  if (!selection) throw new UserError("publicQuote.errors.badChoice");
+  if (version.lines.every((line, index) => line.selected === selection[index])) {
+    // Saved on an earlier try: the checkout matches only once synced. Still syncing: try again shortly.
+    // FAILED or NEEDS_ATTENTION: fall through and sync again, never hand out a checkout with the old lines.
+    if (quote.syncStatus === "SYNCED") return quote.invoiceUrl;
+    if (quote.syncStatus === "QUEUED" || quote.syncStatus === "SYNCING") return null;
+  }
+
+  const chosen = version.lines.filter((_, index) => selection[index]);
+  const sums = totals(chosen.map(storedPriced), version.quoteDiscountPct, quote.currencyCode);
+  const ids = (lines: QuoteLine[]) => lines.map((line) => line.id);
+  await getBoss(); // start pg-boss outside the transaction (see enqueue)
+  try {
+    await db.$transaction(async (tx) => {
+      // Still waiting for the buyer on this version: a revise or cancel since the page loaded wins.
+      const { count } = await tx.quote.updateMany({
+        where: { id: quote.id, shop: quote.shop, status: "SENT", currentVersionId: version.id },
+        data: { lockVersion: { increment: 1 } },
+      });
+      if (count !== 1) throw new ConflictError("publicQuote.errors.choiceFailed");
+      await tx.quoteLine.updateMany({ where: { versionId: version.id, id: { in: ids(chosen) } }, data: { selected: true } });
+      await tx.quoteLine.updateMany({ where: { versionId: version.id, id: { notIn: ids(chosen) } }, data: { selected: false } });
+      await tx.quoteVersion.update({
+        where: { id: version.id },
+        data: { listTotal: sums.listTotal, subtotal: sums.subtotal, discountTotal: sums.discountTotal, total: sums.total },
+      });
+      await audit(tx, actor, quote.id, "quote.lines_chosen", {
+        version: version.versionNumber,
+        lines: chosen.map((line) => line.titleSnapshot),
+      });
+      await queueSync(tx, actor, quote.id);
+    });
+  } catch (error) {
+    // A sync already running, or the quote changed since the page loaded: the buyer tries again.
+    if (error instanceof UserError && !(error instanceof ConflictError)) throw error;
+    logger.warn({ shop: quote.shop, quoteId: quote.id, error: String(error) }, "buyer choice not saved");
+    return null;
+  }
+
+  const { admin } = await unauthenticated.admin(quote.shop);
+  try {
+    await runSync(admin, { shop: quote.shop, quoteId: quote.id, op: "upsert" });
+  } catch (error) {
+    // Throttled or ambiguous: the queued job retries; the buyer tries again in a minute.
+    logger.warn({ shop: quote.shop, quoteId: quote.id, error: String(error) }, "buyer choice sync deferred");
+    return null;
+  }
+  const after = await db.quote.findUniqueOrThrow({ where: { id: quote.id } });
+  const draft = after.syncStatus === "SYNCED" && after.draftOrderId ? await getDraftOrder(admin, after.draftOrderId) : null;
+  logger.info(
+    { shop: quote.shop, quoteId: quote.id, lines: chosen.length, total: sums.total.toString(), syncStatus: after.syncStatus },
+    "buyer chose lines",
+  );
+  if (!draft?.invoiceUrl) return null;
+  // The docs don't promise the link survives a line change, so keep Shopify's current one.
+  if (draft.invoiceUrl !== after.invoiceUrl) {
+    await db.quote.update({ where: { id: quote.id }, data: { invoiceUrl: draft.invoiceUrl } });
+  }
+  return draft.invoiceUrl;
+};
+
+// M9.3: "Review and accept" on the public page saves the PO number (if changed) and, for a quote with
+// optional or alternative lines, the buyer's picks (M12.4); then the buyer goes to Shopify's checkout.
+// Returns where to send them: the checkout, or back to the page if it closed or the update failed.
+const acceptPublicQuote = async (request: Request, token: string, poNumber: string, picked: string[]) => {
+  const found = await findPublicQuote(request, token);
+  const { quote, version, superseded } = found;
   if (superseded || quote.status !== "SENT" || !quote.invoiceUrl) return `/q/${token}`;
+  // Whoever holds the link acts for the quote's contact (as in recordView).
+  const actor: CustomerActor = { type: "CUSTOMER", shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
   if (poNumber.trim() !== (quote.poNumber ?? "")) {
-    // Whoever holds the link acts for the quote's contact (as in recordView).
-    const actor: CustomerActor = { type: "CUSTOMER", shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
     await savePoNumber(async () => (await unauthenticated.admin(quote.shop)).admin, actor, quote, poNumber);
   }
-  return quote.invoiceUrl;
+  if (!version.lines.some((line) => line.choice !== null)) return quote.invoiceUrl;
+  return (await chooseLines(found, actor, picked)) ?? `/q/${token}?choice=failed`;
 };
 
-export { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, notFound, recordView };
+// M12.5: a message from the public page. Returns what to tell the buyer after the reload.
+// Too long or empty is a UserError (the form's maxLength and required stop that in a browser).
+const postPublicMessage = async (request: Request, token: string, body: string): Promise<"sent" | "limited" | "closed"> => {
+  const { quote, superseded } = await findPublicQuote(request, token);
+  if (superseded || quote.status !== "SENT") return "closed";
+  // The link's holder acts as the contact, so the limit is per IP: someone else can't use up the buyer's.
+  const actor: CustomerActor = { type: "CUSTOMER", shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
+  try {
+    await postBuyerMessage(actor, quote, body, clientIp(request));
+  } catch (error) {
+    if (error instanceof UserError && error.status === 429) return "limited";
+    throw error;
+  }
+  return "sent";
+};
+
+export { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, notFound, postPublicMessage, recordView };
+export type { ViewSource };

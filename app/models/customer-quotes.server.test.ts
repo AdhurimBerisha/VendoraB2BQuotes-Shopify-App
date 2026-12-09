@@ -90,7 +90,7 @@ test("lists only the buyer's companies' sent and closed quotes, without internal
   await testQuote(SHOP, { overrides: { status: "APPROVED" } });
   await testQuote(SHOP, { overrides: { status: "SENT", companyId: COMPANY_B } });
 
-  const quotes = await listCustomerQuotes(SHOP, [COMPANY_A]);
+  const { quotes } = await listCustomerQuotes(SHOP, [COMPANY_A]);
   expect(quotes.map((quote) => quote.id).sort()).toEqual(expect.arrayContaining(visible.map((quote) => quote.id)));
   expect(quotes.every((quote) => ["SENT", "ORDERED", "DECLINED", "EXPIRED"].includes(quote.status))).toBe(true);
   const first = quotes.find((quote) => quote.id === visible[0].id);
@@ -98,27 +98,64 @@ test("lists only the buyer's companies' sent and closed quotes, without internal
   expect(first?.pdfUrl).toMatch(/\/q\/[^/]+\/pdf$/);
   expect(Object.keys(first ?? {})).not.toContain("internalNote");
   expect(Object.keys(first ?? {})).not.toContain("attention");
-  expect(await listCustomerQuotes(SHOP, [])).toEqual([]);
+  expect(JSON.stringify(quotes)).not.toMatch(/unitCost|margin/i); // M10.2: costs never reach the buyer
+  expect(await listCustomerQuotes(SHOP, [])).toEqual({ quotes: [], nextCursor: null });
+});
+
+test("M10.3: opening the list is an 'account' view of each SENT quote, once per hour", async () => {
+  const sent = await sentQuote();
+  const ordered = await sentQuote({ status: "ORDERED" });
+  const viewsOf = (quoteId: string) => db.auditEvent.findMany({ where: { quoteId, action: "quote.viewed" } });
+
+  await listCustomerQuotes(SHOP, [COMPANY_A]);
+  await listCustomerQuotes(SHOP, [COMPANY_A]); // reload after an action: no second view
+
+  const views = await viewsOf(sent.id);
+  expect(views).toHaveLength(1);
+  expect(views[0].data).toMatchObject({ source: "account" });
+  expect(await viewsOf(ordered.id)).toHaveLength(0);
+});
+
+test("M10.4: the list carries the quote's payment terms", async () => {
+  const termed = await sentQuote({ paymentTermsName: "Due on receipt" });
+  const listed = (await listCustomerQuotes(SHOP, [COMPANY_A])).quotes.find((quote) => quote.id === termed.id);
+  expect(listed?.paymentTerms).toEqual({ name: "Due on receipt", depositPct: null });
 });
 
 test("acting on another company's quote is a 404 (scenario 4)", async () => {
   const other = await sentQuote({ companyId: COMPANY_B });
-  expect(await statusOf(customerAction(actor, [COMPANY_A], other.id, "decline", "no"))).toBe(404);
+  expect(await statusOf(customerAction(actor, [COMPANY_A], other.id, "decline", "no", "PRICE"))).toBe(404);
   expect((await db.quote.findUniqueOrThrow({ where: { id: other.id } })).status).toBe("SENT");
 });
 
 test("decline: DECLINED, draft order deleted, audited as the customer, rep emailed", async () => {
   const quote = await sentQuote({ draftOrderId: "gid://shopify/DraftOrder/9" });
-  await customerAction(actor, [COMPANY_A], quote.id, "decline", "  Too expensive  ");
+  await customerAction(actor, [COMPANY_A], quote.id, "decline", "  Too expensive  ", "PRICE");
 
   const after = await db.quote.findUniqueOrThrow({ where: { id: quote.id } });
   expect(after.status).toBe("DECLINED");
+  expect(after.declineReason).toBe("PRICE");
   expect(after.syncStatus).toBe("QUEUED");
   expect(jobs("sync-draft-order")).toEqual([{ shop: SHOP, quoteId: quote.id, op: "delete" }]);
   const event = await db.auditEvent.findFirstOrThrow({ where: { shop: SHOP, quoteId: quote.id, action: "quote.declined" } });
-  expect(event).toMatchObject({ actorType: "CUSTOMER", actorId: actor.customerId, data: { message: "Too expensive" } });
+  expect(event).toMatchObject({ actorType: "CUSTOMER", actorId: actor.customerId, data: { reason: "PRICE", message: "Too expensive" } });
   expect(jobs("send-email")).toEqual([
-    expect.objectContaining({ type: "quoteDeclined", to: "rep@shop.test", params: expect.objectContaining({ comment: "Too expensive" }) }),
+    expect.objectContaining({
+      type: "quoteDeclined",
+      to: "rep@shop.test",
+      params: expect.objectContaining({ comment: "Too expensive", declineReason: "PRICE" }),
+    }),
+  ]);
+});
+
+test("decline (M12.1): a reason is required; the message only for OTHER", async () => {
+  const quote = await sentQuote();
+  expect(await statusOf(customerAction(actor, [COMPANY_A], quote.id, "decline", "Too expensive"))).toBe(400);
+  expect(await statusOf(customerAction(actor, [COMPANY_A], quote.id, "decline", " ", "OTHER"))).toBe(400);
+  await customerAction(actor, [COMPANY_A], quote.id, "decline", "", "WENT_ELSEWHERE");
+  expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).declineReason).toBe("WENT_ELSEWHERE");
+  expect(jobs("send-email")).toEqual([
+    expect.objectContaining({ params: expect.not.objectContaining({ comment: expect.anything() }) }),
   ]);
 });
 
@@ -135,9 +172,22 @@ test("request changes: stays SENT, needs attention, rep emailed", async () => {
   expect(jobs("send-email")).toContainEqual(expect.objectContaining({ type: "changesRequested", to: "rep@shop.test" }));
 });
 
+test("declining after asking for changes clears the change request; other attention stays", async () => {
+  const quote = await sentQuote();
+  await db.quote.update({
+    where: { id: quote.id },
+    data: { attention: [{ code: "PRICE_MISMATCH", at: "2026-12-01T00:00:00.000Z" }] },
+  });
+  await customerAction(actor, [COMPANY_A], quote.id, "changes", "10 more units please");
+  await customerAction(actor, [COMPANY_A], quote.id, "decline", "", "PRICE");
+
+  const after = await db.quote.findUniqueOrThrow({ where: { id: quote.id } });
+  expect(attentionItems(after.attention).map((item) => item.code)).toEqual(["PRICE_MISMATCH"]);
+});
+
 test("a quote that isn't SENT is a 409; an empty message a 400", async () => {
   const draft = await testQuote(SHOP, { overrides: { status: "DRAFT", assignedToUserId: REP } });
-  expect(await statusOf(customerAction(actor, [COMPANY_A], draft.id, "decline", "no"))).toBe(409);
+  expect(await statusOf(customerAction(actor, [COMPANY_A], draft.id, "decline", "no", "PRICE"))).toBe(409);
   const sent = await sentQuote();
   expect(await statusOf(customerAction(actor, [COMPANY_A], sent.id, "changes", "   "))).toBe(400);
   expect(enqueueMock).not.toHaveBeenCalled();
@@ -151,10 +201,43 @@ test("M9.3: the buyer saves a PO number on a SENT quote (no draft order → no S
   expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).poNumber).toBe("PO-555");
   const event = await db.auditEvent.findFirstOrThrow({ where: { shop: SHOP, quoteId: quote.id, action: "quote.po_number_set" } });
   expect([event.actorType, event.actorId]).toEqual(["CUSTOMER", "gid://shopify/Customer/1"]);
-  expect((await listCustomerQuotes(SHOP, [COMPANY_A])).find((item) => item.id === quote.id)?.poNumber).toBe("PO-555");
+  expect((await listCustomerQuotes(SHOP, [COMPANY_A])).quotes.find((item) => item.id === quote.id)?.poNumber).toBe("PO-555");
 
   await expect(customerSetPoNumber(actor, [COMPANY_B], quote.id, "PO-1")).rejects.toMatchObject({ status: 404 });
   await db.quote.update({ where: { id: quote.id }, data: { status: "ORDERED" } });
   await expect(customerSetPoNumber(actor, [COMPANY_A], quote.id, "PO-1")).rejects.toMatchObject({ status: 409 });
 });
 
+test("M10.8: open and past views page 20 at a time, newest first", async () => {
+  const company = "gid://shopify/Company/810";
+  const past = [];
+  for (let i = 0; i < 21; i++) past.push(await testQuote(SHOP, { overrides: { status: i % 2 ? "ORDERED" : "EXPIRED", companyId: company } }));
+  const open = await testQuote(SHOP, { overrides: { status: "SENT", companyId: company } });
+  await testQuote(SHOP, { overrides: { status: "DRAFT", companyId: company } });
+
+  const first = await listCustomerQuotes(SHOP, [company], { view: "past" });
+  expect(first.quotes).toHaveLength(20);
+  expect(first.quotes[0].id).toBe(past[20].id); // newest first
+  const second = await listCustomerQuotes(SHOP, [company], { view: "past", cursor: first.nextCursor ?? "" });
+  expect(second).toMatchObject({ nextCursor: null });
+  expect(second.quotes.map((quote) => quote.id)).toEqual([past[0].id]);
+  expect(await listCustomerQuotes(SHOP, [company], { view: "open" })).toMatchObject({ quotes: [{ id: open.id }], nextCursor: null });
+});
+
+test("a buyer's own request shows under Open as REQUESTED until sent; staff drafts and Flow drafts stay hidden", async () => {
+  const company = "gid://shopify/Company/811";
+  const created = async (status: string, source: string) => {
+    const quote = await testQuote(SHOP, { overrides: { status, companyId: company } });
+    await db.auditEvent.create({ data: { shop: SHOP, quoteId: quote.id, actorType: "CUSTOMER", action: "quote.created", data: { source } } });
+    return quote;
+  };
+  const fromButton = await created("DRAFT", "storefront_button");
+  const again = await created("PENDING_APPROVAL", "customer_again");
+  await created("DRAFT", "flow");
+  await testQuote(SHOP, { overrides: { status: "DRAFT", companyId: company } }); // staff's own
+
+  const { quotes } = await listCustomerQuotes(SHOP, [company], { view: "open" });
+  expect(quotes.map((quote) => quote.id).sort()).toEqual([fromButton.id, again.id].sort());
+  expect(quotes.every((quote) => quote.status === "REQUESTED" && quote.pdfUrl === null)).toBe(true);
+  expect((await listCustomerQuotes(SHOP, [company], { view: "past" })).quotes).toEqual([]);
+});

@@ -11,5 +11,9 @@ const QUOTE_STATUSES = [
 ] as const;
 type QuoteStatus = (typeof QUOTE_STATUSES)[number];
 
-export { QUOTE_STATUSES };
-export type { QuoteStatus };
+// M12.1: why the buyer declined (Quote.declineReason). The customer extension has the same codes.
+const DECLINE_REASONS = ["PRICE", "LEAD_TIME", "WENT_ELSEWHERE", "NO_LONGER_NEEDED", "OTHER"] as const;
+type DeclineReason = (typeof DECLINE_REASONS)[number];
+
+export { DECLINE_REASONS, QUOTE_STATUSES };
+export type { DeclineReason, QuoteStatus };

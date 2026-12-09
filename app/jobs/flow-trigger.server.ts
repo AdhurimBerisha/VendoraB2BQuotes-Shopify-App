@@ -1,7 +1,7 @@
 import { logger } from "../lib/logger.server";
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
-import type { FlowTriggerJob } from "../models/flow.server";
+import { type FlowTriggerJob, quoteAdminUrl } from "../models/flow.server";
 import { unauthenticated } from "../shopify.server";
 import { ShopifyUserErrors } from "../shopify/client.server";
 import { sendFlowTrigger } from "../shopify/flow.server";
@@ -20,9 +20,11 @@ const flowPayload = (
     number: number;
     companyId: string;
     companyContactId: string;
+    companyLocationId: string;
     currencyCode: string;
     poNumber: string | null;
     orderId: string | null;
+    declineReason: string | null;
     currentVersion: { total: { toNumber: () => number } } | null;
   },
   shop: { id: string; quotePrefix: string },
@@ -31,12 +33,16 @@ const flowPayload = (
   company_id: numericId(quote.companyId),
   company_contact_id: numericId(quote.companyContactId),
   "Quote number": `${shop.quotePrefix}${quote.number}`,
-  // Shopify's admin URL for an embedded app path; it opens the quote in whichever Vendora app this is.
-  "Quote URL": `https://${shop.id}/admin/apps/${process.env.SHOPIFY_API_KEY ?? ""}/app/quotes/${quote.id}`,
+  "Quote URL": quoteAdminUrl(shop.id, quote.id),
   Total: quote.currentVersion?.total.toNumber() ?? 0,
   Currency: quote.currencyCode,
   "PO number": quote.poNumber ?? "",
   ...(handle === "vendora-quote-ordered" && quote.orderId ? { order_id: numericId(quote.orderId) } : {}),
+  // M12.1: only the declined trigger has this field; "" for quotes declined before reasons existed.
+  // The location too, so a follow-up "Create quote" step can use it (Flow has no location reference type).
+  ...(handle === "vendora-quote-declined"
+    ? { "Decline reason": quote.declineReason ?? "", "Company location ID": String(numericId(quote.companyLocationId)) }
+    : {}),
 });
 
 // Sends one trigger. Shopify's userErrors (e.g. the trigger isn't deployed to this app yet) won't

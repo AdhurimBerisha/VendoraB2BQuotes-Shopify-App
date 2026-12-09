@@ -1,0 +1,36 @@
+# M10.10: Shopify Flow action, handled by app/routes/flow.create-quote.tsx (createQuoteFromFlow).
+# Property keys below are read there by name; keep them in step.
+[[extensions]]
+name = "Create quote"
+handle = "vendora-create-quote"
+uid = "467fd159-23c4-eb9b-e35c-bb244122b5fc25673130"
+type = "flow_action"
+description = "Create a Vendora draft quote for a company contact at catalog prices."
+runtime_url = "/flow/create-quote"
+schema = "./schema.graphql"
+return_type_ref = "CreatedQuote"
+
+[settings]
+
+  [[settings.fields]]
+  type = "company_contact_reference"
+  required = true
+
+  [[settings.fields]]
+  type = "single_line_text_field"
+  key = "Company location ID"
+  name = "Company location ID"
+  description = "The location the quote is for, for example 123456789. The contact's company must own it."
+  required = true
+
+  [[settings.fields]]
+  type = "multi_line_text_field"
+  key = "Lines"
+  name = "Lines"
+  description = "One product per line: SKU, quantity (for example ABC-1, 5). A variant ID (gid://shopify/ProductVariant/…) works instead of a SKU. Leave empty for a quote without lines."
+
+  [[settings.fields]]
+  type = "multi_line_text_field"
+  key = "Note"
+  name = "Note"
+  description = "An internal note for staff; the buyer doesn't see it."

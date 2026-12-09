@@ -5,7 +5,10 @@ import type { EmailParams, EmailType } from "../emails/templates";
 import { enqueue } from "../jobs/queue.server";
 
 type Tx = Prisma.TransactionClient | typeof db;
-type Audience = { kind: "managers"; except?: bigint | null } | { kind: "user"; userId: bigint | null };
+// managers = managers and owners; owners = owners only (M11.1 owner sign-off).
+type Audience =
+  | { kind: "managers" | "owners"; except?: bigint | null }
+  | { kind: "user"; userId: bigint | null };
 type SendEmailJob = { shop: string; type: EmailType; to: string; locale: string; params: EmailParams };
 
 const isOn = (prefs: unknown, type: EmailType) =>
@@ -23,7 +26,7 @@ const notify = async (
   shop: string,
   type: EmailType,
   audience: Audience,
-  params: { quoteId: string } & Pick<EmailParams, "actor" | "comment" | "reasons" | "date">,
+  params: { quoteId: string } & Pick<EmailParams, "actor" | "comment" | "reasons" | "date" | "declineReason">,
 ) => {
   if (audience.kind === "user" && audience.userId === null) return;
   const { quoteId, ...rest } = params;
@@ -34,9 +37,12 @@ const notify = async (
       where: {
         shop,
         email: { not: null },
-        ...(audience.kind === "managers"
-          ? { role: { in: ["OWNER", "MANAGER"] }, ...(audience.except ? { shopifyUserId: { not: audience.except } } : {}) }
-          : { shopifyUserId: audience.userId ?? undefined }),
+        ...(audience.kind === "user"
+          ? { shopifyUserId: audience.userId ?? undefined }
+          : {
+              role: { in: audience.kind === "owners" ? ["OWNER"] : ["OWNER", "MANAGER"] },
+              ...(audience.except ? { shopifyUserId: { not: audience.except } } : {}),
+            }),
       },
       select: { email: true, locale: true, notificationPrefs: true },
     }),

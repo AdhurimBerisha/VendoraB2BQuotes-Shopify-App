@@ -3,7 +3,7 @@ import { redirect, useFetcher, useLoaderData, useRevalidator } from "react-route
 import { useTranslation } from "react-i18next";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import ErrorBanner from "../components/ErrorBanner";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { UserError } from "../lib/errors";
 import { getActor } from "../models/actor.server";
 import { parseRules, rulesFromForm } from "../models/approval";
@@ -23,7 +23,7 @@ const FIX_LINKS: Record<string, { href: string; target: "_top" | "_blank" } | un
   mainContact: { href: "shopify://admin/companies", target: "_top" },
 };
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "settings.manage");
   const shop = await getShop(actor.shop);
@@ -47,7 +47,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       otherLimits: Object.entries(rules.maxTotalByCurrency).filter(([code]) => code !== currency),
     },
   };
-};
+});
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const actor = await getActor(request);
@@ -59,7 +59,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return null;
     }
     if (intent === "saveApprovalRules") {
-      await saveApprovalRules(actor, rulesFromForm(form));
+      // The wizard shows only some rules; keep the margin and owner-level ones as they are.
+      const { minMarginPct, ownerMaxDiscountPct, ownerMaxTotalByCurrency } = parseRules((await getShop(actor.shop))?.approvalRules);
+      await saveApprovalRules(actor, { ...rulesFromForm(form), minMarginPct, ownerMaxDiscountPct, ownerMaxTotalByCurrency });
       await advance(actor, "SETTINGS", actor.session.scope);
       return null;
     }

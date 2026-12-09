@@ -6,13 +6,24 @@ import { enqueue, getBoss } from "../jobs/queue.server";
 import { companyIdsForCustomer } from "../shopify/companies.server";
 import { authenticate, unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
+import type { DeclineReason } from "./quote";
 import { raise } from "./attention.server";
 import { audit } from "./audit.server";
+import { addMessage, postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
+import { recordView } from "./public-quote.server";
 import { savePoNumber, transition } from "./quote.server";
 
 // Buyers in the customer account "Quotes" page (M3.4). Drafts and internal states stay hidden.
-const VISIBLE = ["SENT", "ORDERED", "DECLINED", "EXPIRED"];
+// M10.8: the page shows open (SENT) and past quotes in two sections, a page of 20 at a time.
+const VIEWS = { open: ["SENT"], past: ["ORDERED", "DECLINED", "EXPIRED"] } as const;
+const VISIBLE = [...VIEWS.open, ...VIEWS.past];
+// A quote the buyer asked for (storefront, request again) shows under Open as REQUESTED while staff prepare it,
+// so the buyer knows it arrived. Staff's own drafts stay hidden.
+const PREPARING = ["DRAFT", "PENDING_APPROVAL", "APPROVED"];
+const BUYER_SOURCES = ["storefront", "storefront_button", "customer_again"]; // quote.created `source` (quote-request.server.ts)
+const PAGE = 20;
+type CustomerView = keyof typeof VIEWS;
 const DAY_MS = 86_400_000;
 
 type CustomerQuote = {
@@ -23,9 +34,12 @@ type CustomerQuote = {
   currencyCode: string;
   expiresAt: string | null;
   timeZone: string; // M10.1: the shop's zone, so the buyer sees the shop's expiry date, not their own day
-  invoiceUrl: string | null;
+  invoiceUrl: string | null; // checkout, or the quote page when the buyer must choose lines (M12.4)
   pdfUrl: string | null;
   poNumber: string | null; // M9.3
+  paymentTerms: { name: string; depositPct: number | null } | null; // M10.4
+  shopName: string; // M12.5: who the staff messages are from
+  messages: { fromBuyer: boolean; body: string; at: string }[]; // M12.5: all of them, oldest first
 };
 type CustomerAction = "decline" | "changes";
 
@@ -43,45 +57,94 @@ const authenticateCustomer = async (request: Request) => {
   const { admin } = await unauthenticated.admin(shop);
   const companyIds = await companyIdsForCustomer(admin, customerId);
   const actor: CustomerActor = { type: "CUSTOMER", shop, customerId };
-  return { actor, companyIds, cors };
+  return { actor, admin, companyIds, cors };
+};
+
+// Quotes of these companies still with staff that a buyer asked for (not staff's own drafts).
+const buyerRequestIds = async (shop: string, companyIds: string[]) => {
+  const preparing = await db.quote.findMany({
+    where: { shop, companyId: { in: companyIds }, status: { in: PREPARING } },
+    select: { id: true },
+  });
+  if (preparing.length === 0) return [];
+  const created = await db.auditEvent.findMany({
+    where: {
+      shop,
+      action: "quote.created",
+      quoteId: { in: preparing.map((quote) => quote.id) },
+      OR: BUYER_SOURCES.map((source) => ({ data: { path: ["source"], equals: source } })),
+    },
+    select: { quoteId: true },
+  });
+  return created.flatMap((event) => (event.quoteId ? [event.quoteId] : []));
 };
 
 // No internal notes, attention items or rep details: only what the buyer already received.
-const listCustomerQuotes = async (shop: string, companyIds: string[]): Promise<CustomerQuote[]> => {
-  if (companyIds.length === 0) return [];
-  const [shopRow, quotes] = await Promise.all([
+// Without a view: the last 50 of all (extensions before M10.8 call it that way).
+const listCustomerQuotes = async (
+  shop: string,
+  companyIds: string[],
+  page: { view: CustomerView; cursor?: string } | null = null,
+): Promise<{ quotes: CustomerQuote[]; nextCursor: string | null }> => {
+  if (companyIds.length === 0) return { quotes: [], nextCursor: null };
+  const take = page ? PAGE : 50;
+  const status = page?.view === "open"
+    ? { OR: [{ status: { in: [...VIEWS.open] } }, { id: { in: await buyerRequestIds(shop, companyIds) } }] }
+    : { status: { in: page ? [...VIEWS[page.view]] : VISIBLE } };
+  const [shopRow, rows] = await Promise.all([
     db.shop.findUniqueOrThrow({ where: { id: shop } }),
     db.quote.findMany({
-      where: { shop, companyId: { in: companyIds }, status: { in: VISIBLE } },
-      include: { currentVersion: { select: { total: true, versionNumber: true } } },
-      orderBy: { updatedAt: "desc" },
-      take: 50,
+      where: { shop, companyId: { in: companyIds }, ...status },
+      include: {
+        currentVersion: {
+          // M12.4: one line with a choice is enough to know the buyer must choose on the quote page.
+          select: { total: true, versionNumber: true, lines: { where: { choice: { not: null } }, select: { id: true }, take: 1 } },
+        },
+        // All of them (M12.5): written only while SENT, rate-limited for the buyer.
+        messages: { select: { author: true, body: true, createdAt: true }, orderBy: { createdAt: "asc" } },
+      },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      take: take + 1,
+      ...(page?.cursor ? { cursor: { id: page.cursor }, skip: 1 } : {}),
     }),
   ]);
+  const quotes = rows.slice(0, take);
+  const nextCursor = page && rows.length > take ? quotes[take - 1].id : null;
+  // M10.3: opening this page shows the buyer every quote waiting for them, so it counts as a view.
+  for (const quote of quotes) {
+    if (quote.status === "SENT") await recordView(quote, quote.currentVersion?.versionNumber ?? 1, "account");
+  }
   const now = Date.now();
-  return quotes.map((quote) => {
+  const list = quotes.map((quote) => {
     // The signed link stops working 7 days after expiry (M3.2); don't offer a dead link.
     const linkAlive = !quote.expiresAt || quote.expiresAt.getTime() + 7 * DAY_MS > now;
+    const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
+      shop,
+      quoteId: quote.id,
+      version: quote.currentVersion?.versionNumber ?? 1,
+      expiresAt: quote.expiresAt,
+    });
+    // M12.4: with optional or alternative lines, Accept opens the quote page, where the buyer chooses.
+    const hasChoices = !!quote.currentVersion?.lines.length;
+    const requested = PREPARING.includes(quote.status);
     return {
       id: quote.id,
       label: `${shopRow.quotePrefix}${quote.number}`,
-      status: quote.status,
+      status: requested ? "REQUESTED" : quote.status, // internal states (approval) stay with staff
       total: quote.currentVersion?.total.toString() ?? "0",
       currencyCode: quote.currencyCode,
       expiresAt: quote.expiresAt?.toISOString() ?? null,
       timeZone: shopRow.timezone,
-      invoiceUrl: quote.status === "SENT" ? quote.invoiceUrl : null,
+      invoiceUrl: quote.status === "SENT" && quote.invoiceUrl ? (hasChoices && linkAlive ? link : quote.invoiceUrl) : null,
       poNumber: quote.poNumber,
-      pdfUrl: linkAlive
-        ? `${quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
-            shop,
-            quoteId: quote.id,
-            version: quote.currentVersion?.versionNumber ?? 1,
-            expiresAt: quote.expiresAt,
-          })}/pdf`
-        : null,
+      paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
+      pdfUrl: linkAlive && !requested ? `${link}/pdf` : null, // no PDF before staff send the prices
+      shopName: shopRow.name ?? shop,
+      messages: quote.messages
+        .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() })),
     };
   });
+  return { quotes: list, nextCursor };
 };
 
 // Decline (→ DECLINED, draft order deleted) or request changes (stays SENT, needs attention).
@@ -92,9 +155,12 @@ const customerAction = async (
   quoteId: string,
   action: CustomerAction,
   message: string,
+  reason: DeclineReason | null = null, // M12.1: required to decline; the message is then optional except for OTHER
 ) => {
   const text = message.trim();
-  if (!text || text.length > 1000) throw new UserError("errors.invalidInput");
+  const needsMessage = action === "changes" || reason === "OTHER";
+  if ((needsMessage && !text) || text.length > 1000) throw new UserError("errors.invalidInput");
+  if (action === "decline" && !reason) throw new UserError("errors.invalidInput");
   const { shop } = actor;
   const quote = await db.quote.findFirst({ where: { id: quoteId, shop, companyId: { in: companyIds } } });
   if (!quote) throw new NotFoundError();
@@ -103,8 +169,8 @@ const customerAction = async (
   await getBoss(); // start pg-boss outside the transaction (see enqueue)
   await db.$transaction(async (tx) => {
     if (action === "decline") {
-      await transition(tx, shop, quote.id, "decline", "DECLINED");
-      await audit(tx, actor, quote.id, "quote.declined", { message: text });
+      await transition(tx, shop, quote.id, "decline", "DECLINED", { declineReason: reason });
+      await audit(tx, actor, quote.id, "quote.declined", { reason, message: text });
       if (quote.draftOrderId) {
         // QUEUED so runSync can claim it.
         await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "QUEUED", syncError: null } });
@@ -112,6 +178,7 @@ const customerAction = async (
       }
     } else {
       await raise(tx, shop, quote.id, { code: "CHANGES_REQUESTED", message: text });
+      await addMessage(tx, actor, quote.id, text, false); // M12.5: the first message of the thread
       await audit(tx, actor, quote.id, "quote.changes_requested", { message: text });
     }
     await notify(
@@ -119,10 +186,17 @@ const customerAction = async (
       shop,
       action === "decline" ? "quoteDeclined" : "changesRequested",
       { kind: "user", userId: quote.assignedToUserId },
-      { quoteId: quote.id, comment: text },
+      { quoteId: quote.id, ...(text ? { comment: text } : {}), ...(reason ? { declineReason: reason } : {}) },
     );
   });
-  logger.info({ shop, quoteId: quote.id, action }, "customer quote action");
+  logger.info({ shop, quoteId: quote.id, action, reason }, "customer quote action");
+};
+
+// M12.5: a message from the customer account page.
+const customerMessage = async (actor: CustomerActor, companyIds: string[], quoteId: string, body: string) => {
+  const quote = await db.quote.findFirst({ where: { id: quoteId, shop: actor.shop, companyId: { in: companyIds } } });
+  if (!quote) throw new NotFoundError();
+  await postBuyerMessage(actor, quote, body);
 };
 
 // M9.3: the buyer adds their PO number to a sent quote before paying.
@@ -133,5 +207,5 @@ const customerSetPoNumber = async (actor: CustomerActor, companyIds: string[], q
   await savePoNumber(async () => (await unauthenticated.admin(actor.shop)).admin, actor, quote, poNumber);
 };
 
-export { authenticateCustomer, customerAction, customerSetPoNumber, listCustomerQuotes, shopFromDest };
-export type { CustomerAction, CustomerQuote };
+export { authenticateCustomer, customerAction, customerMessage, customerSetPoNumber, listCustomerQuotes, shopFromDest };
+export type { CustomerAction, CustomerQuote, CustomerView };

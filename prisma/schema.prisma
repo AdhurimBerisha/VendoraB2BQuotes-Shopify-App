@@ -34,35 +34,40 @@ model Session {
 }
 
 model Quote {
-  id                   String         @id @default(cuid())
-  shop                 String
-  number               Int // shown as quotePrefix + number, e.g. Q-1001
-  status               String         @default("DRAFT") // QuoteStatus in app/models/quote.server.ts
-  companyId            String
-  companyLocationId    String
-  companyContactId     String
-  contactCustomerId    String? // the contact's customer gid → customers/redact can match without Shopify
-  currencyCode         String // the location's currency (D-14)
-  currentVersionId     String?        @unique
-  currentVersion       QuoteVersion?  @relation("CurrentVersion", fields: [currentVersionId], references: [id])
-  versions             QuoteVersion[] @relation("QuoteVersions")
-  assignedToUserId     BigInt?
-  expiresAt            DateTime?
-  draftOrderId         String?
-  syncStatus           String         @default("NONE") // NONE | QUEUED | SYNCING | SYNCED | FAILED | NEEDS_ATTENTION
-  syncError            String?
-  syncClaimedAt        DateTime?
-  syncedVersionId      String?
-  invoiceSentVersionId String?
-  invoiceRequestedAt   DateTime? // when we last asked Shopify to send the invoice (dedupe + verify)
-  invoiceUrl           String? // Shopify checkout link of the sent draft order (public quote page, M3.2)
-  shopifyUpdatedAt     DateTime?
-  orderId              String?
-  poNumber             String? // the buyer's purchase-order number (M9.3), also on the draft order
-  attention            Json?
-  lockVersion          Int            @default(0) // optimistic lock for edits
-  createdAt            DateTime       @default(now())
-  updatedAt            DateTime       @updatedAt
+  id                     String         @id @default(cuid())
+  shop                   String
+  number                 Int // shown as quotePrefix + number, e.g. Q-1001
+  status                 String         @default("DRAFT") // QuoteStatus in app/models/quote.server.ts
+  companyId              String
+  companyLocationId      String
+  companyContactId       String
+  contactCustomerId      String? // the contact's customer gid → customers/redact can match without Shopify
+  currencyCode           String // the location's currency (D-14)
+  currentVersionId       String?        @unique
+  currentVersion         QuoteVersion?  @relation("CurrentVersion", fields: [currentVersionId], references: [id])
+  versions               QuoteVersion[] @relation("QuoteVersions")
+  messages               QuoteMessage[]
+  assignedToUserId       BigInt?
+  expiresAt              DateTime?
+  draftOrderId           String?
+  syncStatus             String         @default("NONE") // NONE | QUEUED | SYNCING | SYNCED | FAILED | NEEDS_ATTENTION
+  syncError              String?
+  syncClaimedAt          DateTime?
+  syncedVersionId        String?
+  invoiceSentVersionId   String?
+  invoiceRequestedAt     DateTime? // when we last asked Shopify to send the invoice (dedupe + verify)
+  invoiceUrl             String? // Shopify checkout link of the sent draft order (public quote page, M3.2)
+  shopifyUpdatedAt       DateTime?
+  orderId                String?
+  poNumber               String? // the buyer's purchase-order number (M9.3), also on the draft order
+  declineReason          String? // DeclineReason in app/models/quote.ts, set when the buyer declines (M12.1)
+  paymentTermsTemplateId String? // M10.4: gid://shopify/PaymentTermsTemplate/…; null = no terms sent
+  paymentTermsName       String? // M10.4: e.g. "Net 30", for the PDF and buyer pages
+  depositPct             Int? // M10.4: 1–99 % due at checkout; only with terms
+  attention              Json?
+  lockVersion            Int            @default(0) // optimistic lock for edits
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
 
   @@unique([shop, number])
   @@index([shop, status, updatedAt])
@@ -94,20 +99,25 @@ model QuoteVersion {
 }
 
 model QuoteLine {
-  id            String       @id @default(cuid())
-  versionId     String
-  version       QuoteVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
-  position      Int
-  variantId     String? // null = custom line (freight, fee, service; M9.2): title + price entered by staff
-  productId     String?
-  sku           String?
-  titleSnapshot String
-  quantity      Int
-  catalogPrice  Decimal      @db.Decimal(14, 4) // custom line: the price staff entered
-  overridePrice Decimal?     @db.Decimal(14, 4)
-  discountPct   Decimal?     @db.Decimal(7, 4)
-  lineTotal     Decimal      @db.Decimal(14, 4)
-  problems      Json?
+  id             String       @id @default(cuid())
+  versionId      String
+  version        QuoteVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  position       Int
+  variantId      String? // null = custom line (freight, fee, service; M9.2): title + price entered by staff
+  productId      String?
+  sku            String?
+  titleSnapshot  String
+  quantity       Int
+  catalogPrice   Decimal      @db.Decimal(14, 4) // custom line: the price staff entered
+  overridePrice  Decimal?     @db.Decimal(14, 4)
+  unitCost       Decimal?     @db.Decimal(14, 4) // M10.2: cost per unit at save time, quote currency; null = unknown (no cost in Shopify, or another currency)
+  discountPct    Decimal?     @db.Decimal(7, 4)
+  lineTotal      Decimal      @db.Decimal(14, 4)
+  problems       Json?
+  priceBreaks    Json? // M12.3: the breaks in effect, [{ minimumQuantity, price }] in quote currency; null = none
+  ownPriceBreaks Boolean      @default(false) // M12.3: true = staff entered them; false = Shopify's catalog breaks
+  choice         String? // M12.4: null = required, OPTIONAL, or an alternative group A–E (the buyer takes one)
+  selected       Boolean      @default(true) // M12.4: in the draft order now (default choice, or the buyer's)
 
   // Every page and job reads a version's lines in position order (Postgres doesn't index FKs by itself).
   @@index([versionId, position])
@@ -117,21 +127,38 @@ model QuoteLine {
 
 // One approval request per submitted version that hit a rule. Decided once, never edited.
 model Approval {
-  id          String       @id @default(cuid())
-  versionId   String
-  version     QuoteVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
-  reasons     Json // [{ code, detail }], ApprovalReason in app/models/approval.ts
-  requestedBy BigInt? // Shopify user id
-  decidedBy   BigInt?
-  decision    String? // APPROVED | REJECTED, null while pending
-  comment     String?
-  createdAt   DateTime     @default(now())
-  decidedAt   DateTime?
+  id               String       @id @default(cuid())
+  versionId        String
+  version          QuoteVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  reasons          Json // [{ code, detail }], ApprovalReason in app/models/approval.ts
+  requestedBy      BigInt? // Shopify user id
+  decidedBy        BigInt?
+  decision         String? // APPROVED | REJECTED, null while pending
+  level            Int          @default(1) // M11.1: 1 = manager, 2 = owner sign-off; one undecided row at a time
+  previousApprover BigInt? // M11.1: who approved level 1 (may not decide level 2 when the rule says so)
+  comment          String?
+  createdAt        DateTime     @default(now())
+  decidedAt        DateTime?
 
   @@index([versionId])
 }
 
 // Append-only history of every change to a quote.
+// M12.5: the thread between staff and the buyer on a quote.
+model QuoteMessage {
+  id          String   @id @default(cuid())
+  shop        String
+  quoteId     String
+  quote       Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  author      String // STAFF | BUYER
+  staffUserId BigInt? // the staff member who wrote it
+  customerId  String? // the buyer's customer gid, for privacy requests
+  body        String
+  createdAt   DateTime @default(now())
+
+  @@index([shop, quoteId, createdAt])
+}
+
 model AuditEvent {
   id        String   @id @default(cuid())
   shop      String
@@ -146,28 +173,30 @@ model AuditEvent {
 }
 
 model Shop {
-  id                String    @id // "abc.myshopify.com"
-  shopGid           String? // gid://shopify/Shop/123
-  name              String? // shop.name, for email footers (M3.3)
-  installedAt       DateTime  @default(now())
-  uninstalledAt     DateTime?
-  timezone          String    @default("UTC") // shop.ianaTimezone
-  currencyCode      String    @default("USD")
-  nextQuoteNumber   Int       @default(1001)
-  quotePrefix       String    @default("Q-")
-  defaultExpiryDays Int       @default(30)
-  approvalRules     Json      @default("{\"maxDiscountPct\":15,\"maxTotalByCurrency\":{},\"alwaysRequire\":false,\"requireDifferentApprover\":true}")
-  reserveInventory  Boolean   @default(false)
-  importSubmittedDrafts Boolean @default(false) // M3.5: company draft orders made outside Vendora become quotes
-  notifyEmails      String[]  @default([])
-  onboardingStep    String    @default("WELCOME") // M5.2 setup wizard: a step of STEPS in onboarding.server.ts
-  b2bUnavailable    Boolean   @default(false) // M5.3: Shopify refused a company read (store left Plus); sending is blocked
-  welcomeBack       Boolean   @default(false) // M5.3: reinstalled before shop/redact; the dashboard says so once
-  logoUrl           String?
-  quoteTerms        String?
-  quoteFooter       String? // PDF footer line (M3.1)
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
+  id                     String    @id // "abc.myshopify.com"
+  shopGid                String? // gid://shopify/Shop/123
+  name                   String? // shop.name, for email footers (M3.3)
+  installedAt            DateTime  @default(now())
+  uninstalledAt          DateTime?
+  timezone               String    @default("UTC") // shop.ianaTimezone
+  currencyCode           String    @default("USD")
+  nextQuoteNumber        Int       @default(1001)
+  quotePrefix            String    @default("Q-")
+  defaultExpiryDays      Int       @default(30)
+  followUpNotViewedDays  Int? // M10.3: email the rep when a SENT quote is not opened after N shop-local days; null = off
+  followUpNotOrderedDays Int? // M10.3: … opened but not ordered N days after the first view; null = off
+  approvalRules          Json      @default("{\"maxDiscountPct\":15,\"maxTotalByCurrency\":{},\"alwaysRequire\":false,\"requireDifferentApprover\":true}")
+  reserveInventory       Boolean   @default(false)
+  importSubmittedDrafts  Boolean   @default(false) // M3.5: company draft orders made outside Vendora become quotes
+  notifyEmails           String[]  @default([])
+  onboardingStep         String    @default("WELCOME") // M5.2 setup wizard: a step of STEPS in onboarding.server.ts
+  b2bUnavailable         Boolean   @default(false) // M5.3: Shopify refused a company read (store left Plus); sending is blocked
+  welcomeBack            Boolean   @default(false) // M5.3: reinstalled before shop/redact; the dashboard says so once
+  logoUrl                String?
+  quoteTerms             String?
+  quoteFooter            String? // PDF footer line (M3.1)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 }
 
 // One row per Shopify staff member who has opened the app (from their online session).
@@ -180,6 +209,8 @@ model StaffMember {
   role              String   @default("REP") // Role in app/models/actor.ts; set on first visit, then only via Settings → Team (M2.4)
   locale            String   @default("en")
   notificationPrefs Json     @default("{}") // { [EmailType]: false } turns one email off; missing = on (M3.3)
+  savedViews        Json     @default("[]") // M10.6: [{ name, query }], quote list views this member saved
+  maxDiscountPct    Decimal? @db.Decimal(7, 4) // M11.1: replaces the shop's discount limit for quotes this member submits
   lastSeenAt        DateTime @default(now())
   createdAt         DateTime @default(now())
 

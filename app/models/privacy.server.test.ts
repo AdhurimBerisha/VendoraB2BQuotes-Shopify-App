@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { afterAll, expect, test } from "vitest";
 import db from "../db.server";
 import { testQuote } from "../test/factories";
-import { collectCustomerData, redactCustomer, redactShop } from "./privacy.server";
+import { collectCustomerData, handlePrivacyWebhook, redactCustomer, redactShop } from "./privacy.server";
 
 const SHOP_A = `vitest-${randomUUID()}.myshopify.com`;
 const SHOP_B = `vitest-${randomUUID()}.myshopify.com`;
@@ -55,13 +55,23 @@ test("shop/redact deletes everything for that shop only", async () => {
   });
 });
 
+test("shop/redact after a reinstall keeps the data; after an uninstall deletes it", async () => {
+  const shop = `vitest-${randomUUID()}.myshopify.com`;
+  await seedShop(shop);
+  await handlePrivacyWebhook("SHOP_REDACT", {}, shop); // installed again (uninstalledAt null)
+  expect((await countFor(shop)).quote).toBe(1);
+  await db.shop.update({ where: { id: shop }, data: { uninstalledAt: new Date() } });
+  await handlePrivacyWebhook("SHOP_REDACT", {}, shop);
+  expect(await countFor(shop)).toMatchObject({ shop: 0, quote: 0 });
+});
+
 test("every shop-scoped model is covered by redactShop", () => {
   // Fails when a model with a `shop` column is added: add it to redactShop, then here.
   const shopScoped = Prisma.dmmf.datamodel.models
     .filter((model) => model.fields.some((field) => field.name === "shop"))
     .map((model) => model.name)
     .sort();
-  expect(shopScoped).toEqual(["AuditEvent", "Import", "PrivacyRequest", "Quote", "Session", "StaffMember", "WebhookEvent"]);
+  expect(shopScoped).toEqual(["AuditEvent", "Import", "PrivacyRequest", "Quote", "QuoteMessage", "Session", "StaffMember", "WebhookEvent"]);
 });
 
 test("customers/redact anonymises only that customer's quotes", async () => {

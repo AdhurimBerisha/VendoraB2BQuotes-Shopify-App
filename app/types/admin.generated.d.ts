@@ -16,7 +16,7 @@ export type VendoraCompanyLocationQuery = { companyLocation?: AdminTypes.Maybe<(
         Pick<AdminTypes.CompanyContact, 'id'>
         & { customer: Pick<AdminTypes.Customer, 'id'> }
       )> }
-    ), shippingAddress?: AdminTypes.Maybe<Pick<AdminTypes.CompanyAddress, 'address1' | 'address2' | 'city' | 'zip' | 'countryCode' | 'zoneCode' | 'companyName' | 'phone' | 'recipient'>>, billingAddress?: AdminTypes.Maybe<Pick<AdminTypes.CompanyAddress, 'address1' | 'address2' | 'city' | 'zip' | 'countryCode' | 'zoneCode' | 'companyName' | 'phone' | 'recipient'>> }
+    ), buyerExperienceConfiguration?: AdminTypes.Maybe<{ paymentTermsTemplate?: AdminTypes.Maybe<Pick<AdminTypes.PaymentTermsTemplate, 'id' | 'name'>>, deposit?: AdminTypes.Maybe<Pick<AdminTypes.DepositPercentage, 'percentage'>> }>, shippingAddress?: AdminTypes.Maybe<Pick<AdminTypes.CompanyAddress, 'address1' | 'address2' | 'city' | 'zip' | 'countryCode' | 'zoneCode' | 'companyName' | 'phone' | 'recipient'>>, billingAddress?: AdminTypes.Maybe<Pick<AdminTypes.CompanyAddress, 'address1' | 'address2' | 'city' | 'zip' | 'countryCode' | 'zoneCode' | 'companyName' | 'phone' | 'recipient'>> }
   )> };
 
 export type VendoraCompanySearchQueryVariables = AdminTypes.Exact<{
@@ -37,7 +37,7 @@ export type VendoraContactQueryVariables = AdminTypes.Exact<{
 
 export type VendoraContactQuery = { companyContact?: AdminTypes.Maybe<(
     Pick<AdminTypes.CompanyContact, 'id'>
-    & { customer: (
+    & { company: Pick<AdminTypes.Company, 'id'>, customer: (
       Pick<AdminTypes.Customer, 'id' | 'displayName'>
       & { defaultEmailAddress?: AdminTypes.Maybe<Pick<AdminTypes.CustomerEmailAddress, 'emailAddress'>> }
     ) }
@@ -69,6 +69,11 @@ export type VendoraBuyerLocationsQuery = { customer?: AdminTypes.Maybe<{ company
       Pick<AdminTypes.CompanyContact, 'id'>
       & { roleAssignments: { nodes: Array<{ companyLocation: Pick<AdminTypes.CompanyLocation, 'id'> }> } }
     )> }> };
+
+export type VendoraPaymentTermsTemplatesQueryVariables = AdminTypes.Exact<{ [key: string]: never; }>;
+
+
+export type VendoraPaymentTermsTemplatesQuery = { paymentTermsTemplates: Array<Pick<AdminTypes.PaymentTermsTemplate, 'id' | 'name' | 'paymentTermsType' | 'dueInDays'>> };
 
 export type VendoraDraftOrderCreateMutationVariables = AdminTypes.Exact<{
   input: AdminTypes.DraftOrderInput;
@@ -215,18 +220,34 @@ export type VendoraVariantsBySkuQueryVariables = AdminTypes.Exact<{
 
 export type VendoraVariantsBySkuQuery = { productVariants: { nodes: Array<Pick<AdminTypes.ProductVariant, 'id' | 'sku'>> } };
 
+export type VendoraUnitCostsQueryVariables = AdminTypes.Exact<{
+  ids: Array<AdminTypes.Scalars['ID']['input']> | AdminTypes.Scalars['ID']['input'];
+}>;
+
+
+export type VendoraUnitCostsQuery = { nodes: Array<AdminTypes.Maybe<(
+    Pick<AdminTypes.ProductVariant, 'id'>
+    & { inventoryItem: { unitCost?: AdminTypes.Maybe<Pick<AdminTypes.MoneyV2, 'amount' | 'currencyCode'>> } }
+  )>> };
+
+export type VendoraCanViewCostsQueryVariables = AdminTypes.Exact<{ [key: string]: never; }>;
+
+
+export type VendoraCanViewCostsQuery = { productVariants: { nodes: Array<{ inventoryItem: { unitCost?: AdminTypes.Maybe<Pick<AdminTypes.MoneyV2, 'amount'>> } }> } };
+
 export type VendoraShopInfoQueryVariables = AdminTypes.Exact<{ [key: string]: never; }>;
 
 
 export type VendoraShopInfoQuery = { shop: Pick<AdminTypes.Shop, 'id' | 'name' | 'ianaTimezone' | 'currencyCode'> };
 
 interface GeneratedQueryTypes {
-  "#graphql\n      query VendoraCompanyLocation($id: ID!) {\n        companyLocation(id: $id) {\n          id name currency\n          company { id name mainContact { id customer { id } } }\n          shippingAddress { address1 address2 city zip countryCode zoneCode companyName phone recipient }\n          billingAddress { address1 address2 city zip countryCode zoneCode companyName phone recipient }\n        }\n      }": {return: VendoraCompanyLocationQuery, variables: VendoraCompanyLocationQueryVariables},
+  "#graphql\n      query VendoraCompanyLocation($id: ID!) {\n        companyLocation(id: $id) {\n          id name currency\n          company { id name mainContact { id customer { id } } }\n          buyerExperienceConfiguration {\n            paymentTermsTemplate { id name }\n            deposit { ... on DepositPercentage { percentage } }\n          }\n          shippingAddress { address1 address2 city zip countryCode zoneCode companyName phone recipient }\n          billingAddress { address1 address2 city zip countryCode zoneCode companyName phone recipient }\n        }\n      }": {return: VendoraCompanyLocationQuery, variables: VendoraCompanyLocationQueryVariables},
   "#graphql\n      query VendoraCompanySearch($query: String, $after: String) {\n        companies(first: 20, after: $after, query: $query, sortKey: NAME) {\n          nodes { id name mainContact { id } locations(first: 50) { nodes { id name currency } } }\n          pageInfo { hasNextPage endCursor }\n        }\n      }": {return: VendoraCompanySearchQuery, variables: VendoraCompanySearchQueryVariables},
-  "#graphql\n      query VendoraContact($id: ID!) {\n        companyContact(id: $id) { id customer { id displayName defaultEmailAddress { emailAddress } } }\n      }": {return: VendoraContactQuery, variables: VendoraContactQueryVariables},
+  "#graphql\n      query VendoraContact($id: ID!) {\n        companyContact(id: $id) { id company { id } customer { id displayName defaultEmailAddress { emailAddress } } }\n      }": {return: VendoraContactQuery, variables: VendoraContactQueryVariables},
   "#graphql\n      query VendoraCompanyNames($ids: [ID!]!) {\n        nodes(ids: $ids) { ... on Company { id name } }\n      }": {return: VendoraCompanyNamesQuery, variables: VendoraCompanyNamesQueryVariables},
   "#graphql\n      query VendoraCustomerCompanies($id: ID!) {\n        customer(id: $id) { companyContactProfiles { id company { id } } }\n      }": {return: VendoraCustomerCompaniesQuery, variables: VendoraCustomerCompaniesQueryVariables},
   "#graphql\n      query VendoraBuyerLocations($id: ID!) {\n        customer(id: $id) {\n          companyContactProfiles { id roleAssignments(first: 100) { nodes { companyLocation { id } } } }\n        }\n      }": {return: VendoraBuyerLocationsQuery, variables: VendoraBuyerLocationsQueryVariables},
+  "#graphql\n      query VendoraPaymentTermsTemplates {\n        paymentTermsTemplates { id name paymentTermsType dueInDays }\n      }": {return: VendoraPaymentTermsTemplatesQuery, variables: VendoraPaymentTermsTemplatesQueryVariables},
   "#graphql\n      query VendoraDraftOrderByTag($query: String!) {\n        draftOrders(first: 5, query: $query) {\n          nodes { id status purchasingEntity { ... on PurchasingCompany { company { id } location { id } } } }\n        }\n      }": {return: VendoraDraftOrderByTagQuery, variables: VendoraDraftOrderByTagQueryVariables},
   "#graphql\n      query VendoraDraftOrder($id: ID!) {\n        draftOrder(id: $id) {\n          id status updatedAt invoiceSentAt invoiceUrl\n          subtotalPriceSet { presentmentMoney { amount currencyCode } }\n        }\n      }": {return: VendoraDraftOrderQuery, variables: VendoraDraftOrderQueryVariables},
   "#graphql\n      query VendoraSubmittedDraft($id: ID!) {\n        draftOrder(id: $id) {\n          id tags\n          lineItems(first: 250) { nodes { quantity variant { id } } }\n          purchasingEntity { ... on PurchasingCompany { company { id } location { id } contact { id customer { id } } } }\n        }\n      }": {return: VendoraSubmittedDraftQuery, variables: VendoraSubmittedDraftQueryVariables},
@@ -235,6 +256,8 @@ interface GeneratedQueryTypes {
   "#graphql\n      query VendoraLocationCountry($id: ID!) {\n        companyLocation(id: $id) {\n          shippingAddress { countryCode }\n          billingAddress { countryCode }\n        }\n      }": {return: VendoraLocationCountryQuery, variables: VendoraLocationCountryQueryVariables},
   "#graphql\n        query VendoraVariantPrices($ids: [ID!]!, $companyLocationId: ID!, $country: CountryCode) {\n          nodes(ids: $ids) {\n            ... on ProductVariant {\n              id\n              sku\n              title\n              inventoryQuantity\n              inventoryItem { tracked }\n              product { id title status isGiftCard }\n              contextualPricing(context: { companyLocationId: $companyLocationId, country: $country }) {\n                price { amount currencyCode }\n                quantityRule { minimum maximum increment }\n                quantityPriceBreaks(first: 10) { nodes { minimumQuantity price { amount currencyCode } } }\n              }\n            }\n          }\n        }": {return: VendoraVariantPricesQuery, variables: VendoraVariantPricesQueryVariables},
   "#graphql\n      query VendoraVariantsBySku($query: String!) {\n        productVariants(first: 250, query: $query) { nodes { id sku } }\n      }": {return: VendoraVariantsBySkuQuery, variables: VendoraVariantsBySkuQueryVariables},
+  "#graphql\n        query VendoraUnitCosts($ids: [ID!]!) {\n          nodes(ids: $ids) {\n            ... on ProductVariant {\n              id\n              inventoryItem { unitCost { amount currencyCode } }\n            }\n          }\n        }": {return: VendoraUnitCostsQuery, variables: VendoraUnitCostsQueryVariables},
+  "#graphql\n        query VendoraCanViewCosts {\n          productVariants(first: 1) { nodes { inventoryItem { unitCost { amount } } } }\n        }": {return: VendoraCanViewCostsQuery, variables: VendoraCanViewCostsQueryVariables},
   "#graphql\n    query VendoraShopInfo {\n      shop { id name ianaTimezone currencyCode }\n    }": {return: VendoraShopInfoQuery, variables: VendoraShopInfoQueryVariables},
 }
 

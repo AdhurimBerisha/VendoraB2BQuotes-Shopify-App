@@ -61,7 +61,7 @@ test("valid lines are saved with prices from Shopify", async () => {
 
   const result = await post(quote.id, { intent: "saveLines", lockVersion: "0", lines, quoteDiscountPct: "5" });
 
-  expect(result).toEqual({ ok: true, data: { intent: "saveLines", duplicated: null } });
+  expect(result).toEqual({ ok: true, data: { intent: "saveLines", duplicated: null, emailError: null } });
   const [line, freight] = await db.quoteLine.findMany({ where: { versionId: quote.currentVersionId! }, orderBy: { position: "asc" } });
   expect(line.quantity).toBe(3);
   expect(line.overridePrice?.toString()).toBe("9.5");

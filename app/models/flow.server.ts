@@ -27,5 +27,9 @@ const queueFlowTrigger = async (tx: Tx, shop: string, quoteId: string | null, ac
   await enqueue("flow-trigger", job, { tx });
 };
 
-export { FLOW_TRIGGERS, queueFlowTrigger };
+// Shopify's admin URL for an embedded app path; it opens the quote in whichever Vendora app this is.
+const quoteAdminUrl = (shop: string, quoteId: string) =>
+  `https://${shop}/admin/apps/${process.env.SHOPIFY_API_KEY ?? ""}/app/quotes/${quoteId}`;
+
+export { FLOW_TRIGGERS, queueFlowTrigger, quoteAdminUrl };
 export type { FlowTriggerJob };
