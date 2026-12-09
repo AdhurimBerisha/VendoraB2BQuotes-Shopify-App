@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { z } from "zod";
 import ErrorBanner from "../components/ErrorBanner";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { formatDateTime } from "../lib/dates";
 import { parseForm } from "../lib/validation";
 import { getActor } from "../models/actor.server";
@@ -16,7 +16,7 @@ import db from "../db.server";
 const ERROR_PREVIEW = 120;
 
 // Jobs (M4.2, OWNER/MANAGER): this shop's background work that failed every retry.
-export const loader = async ({ request }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   const [jobs, shop] = await Promise.all([listFailedJobs(actor), getShop(actor.shop)]); // listFailedJobs checks jobs.retry
   const quoteIds = [...new Set(jobs.flatMap((job) => (job.quoteId ? [job.quoteId] : [])))];
@@ -34,7 +34,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       };
     }),
   };
-};
+});
 
 const retrySchema = z.object({ queue: z.string().max(40), jobId: z.uuid() });
 

@@ -20,6 +20,7 @@ const flowPayload = (
     number: number;
     companyId: string;
     companyContactId: string;
+    companyLocationId: string;
     currencyCode: string;
     poNumber: string | null;
     orderId: string | null;
@@ -38,7 +39,10 @@ const flowPayload = (
   "PO number": quote.poNumber ?? "",
   ...(handle === "vendora-quote-ordered" && quote.orderId ? { order_id: numericId(quote.orderId) } : {}),
   // M12.1: only the declined trigger has this field; "" for quotes declined before reasons existed.
-  ...(handle === "vendora-quote-declined" ? { "Decline reason": quote.declineReason ?? "" } : {}),
+  // The location too, so a follow-up "Create quote" step can use it (Flow has no location reference type).
+  ...(handle === "vendora-quote-declined"
+    ? { "Decline reason": quote.declineReason ?? "", "Company location ID": String(numericId(quote.companyLocationId)) }
+    : {}),
 });
 
 // Sends one trigger. Shopify's userErrors (e.g. the trigger isn't deployed to this app yet) won't

@@ -195,6 +195,7 @@
 
 .messageForm textarea {
   font: inherit;
+  box-sizing: border-box; /* width 100% includes padding and border, or it runs off a phone screen */
   width: 100%;
   max-width: 40rem;
   padding: 0.5rem;

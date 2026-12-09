@@ -178,6 +178,24 @@ test("M12.4: the buyer's picks are saved, totals recomputed and a sync queued; a
   expect(response.headers.get("Location")).toBe(`/q/${token}?choice=failed`);
 });
 
+test("M12.4: same picks after a failed sync → synced again, never the old checkout", async () => {
+  const quote = await testQuote(SHOP_A, {
+    lines: 3,
+    overrides: { status: "SENT", invoiceUrl: "https://shop.test/invoice", syncStatus: "FAILED" },
+  });
+  const versionId = quote.currentVersionId!;
+  await db.quoteLine.updateMany({ where: { versionId, position: 1 }, data: { choice: "A", selected: true } });
+  await db.quoteLine.updateMany({ where: { versionId, position: 2 }, data: { choice: "A", selected: false } });
+  const lines = await db.quoteLine.findMany({ where: { versionId }, orderBy: { position: "asc" } });
+  const token = tokenFor(SHOP_A, quote.id);
+  enqueueMock.mockClear();
+
+  const response = await accept(token, "", [["group-A", lines[1].id]]); // the choice already saved
+
+  expect(enqueueMock.mock.calls.filter(([queue]) => queue === "sync-draft-order")).toHaveLength(1);
+  expect(response.headers.get("Location")).toBe(`/q/${token}?choice=failed`);
+});
+
 test("no checkout link unless the quote is SENT", async () => {
   const quote = await testQuote(SHOP_A, { overrides: { status: "ACCEPTED", invoiceUrl: "https://shop.test/invoice" } });
   const result = await get(tokenFor(SHOP_A, quote.id));

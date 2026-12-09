@@ -95,7 +95,7 @@ test("staff message: the email fails (no contact email) → the message stays sa
 
   const result = await postStaffMessage(staff(SHOP, shopify.admin, "REP", REP), quote.id, "Hello");
 
-  expect(result.emailError).toBe("The contact has no email address");
+  expect(result.emailError).toBe("emailNoAddress");
   expect(await listMessages(SHOP, quote.id)).toHaveLength(1);
   expect(shopify.calls.invoice).toBe(0);
 });

@@ -46,7 +46,9 @@
   "yourMessage": "Your message",
   "messageSent": "Message sent",
   "messageLimited": "You've sent several messages in a short time. Try again later.",
+  "preparing": "We're preparing your quote. Prices will show here once it's ready.",
   "status": {
+    "REQUESTED": "Requested",
     "SENT": "Awaiting your response",
     "ORDERED": "Ordered",
     "DECLINED": "Declined",

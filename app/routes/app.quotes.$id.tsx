@@ -9,7 +9,7 @@ import ErrorBanner from "../components/ErrorBanner";
 import StatusBadge from "../components/StatusBadge";
 import usePollWhile from "../components/usePollWhile";
 import db from "../db.server";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { formatDateTime, localDateString } from "../lib/dates";
 import { downloadFrom } from "../lib/download";
 import { D, type Money, formatMoney } from "../lib/money";
@@ -47,7 +47,7 @@ const orNull = async <T,>(what: string, fn: () => Promise<T>): Promise<T | null>
 const problemsOf = (json: unknown): LineProblem[] => (Array.isArray(json) ? (json as LineProblem[]) : []);
 const percentText = (value: Money | null) => (value === null ? "" : value.toString());
 
-export const loader = async ({ request, params }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request, params }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "quote.view");
   const [quote, shop] = await Promise.all([getQuote(actor.shop, params.id ?? ""), getShop(actor.shop)]);
@@ -246,7 +246,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     },
     termsTemplates: termsTemplates?.map((template) => ({ id: template.id, name: template.name })) ?? null,
   };
-};
+});
 
 // "" → null; otherwise a non-negative decimal.
 const optionalDecimal = (max?: number) =>
@@ -336,7 +336,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   return runAction(async () => {
     const input = parseForm(form, intentSchema);
     let duplicated: Awaited<ReturnType<typeof duplicateQuote>> | null = null;
-    let emailError: string | null = null;
+    let emailError: "emailNoAddress" | "emailFailed" | null = null;
     switch (input.intent) {
       case "saveLines":
         await saveDraftLines(actor, id, input.lockVersion, input.lines, input.quoteDiscountPct);
@@ -516,6 +516,7 @@ export default function QuoteDetail() {
           version={version}
           editable={editable}
           currency={quote.currency}
+          status={quote.status}
           costs={data.costs}
         />
       )}
@@ -763,6 +764,7 @@ function LinesSection({
   version,
   editable,
   currency,
+  status,
   costs,
 }: {
   quoteId: string;
@@ -770,13 +772,16 @@ function LinesSection({
   version: NonNullable<LoaderData["version"]>;
   editable: boolean;
   currency: string;
+  status: string;
   costs: LoaderData["costs"];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const shopify = useAppBridge();
   const fetcher = useFetcher<typeof action>();
   const serverLines = () => version.lines.map((line) => ({ ...line, quantity: String(line.quantity) }));
   const [lines, setLines] = useState<EditLine[]>(serverLines);
+  // M12.4: "Not chosen" only once the buyer has seen the version; the help only until they've chosen (ordered).
+  const sentToBuyer = ["SENT", "ORDERED", "DECLINED", "EXPIRED"].includes(status);
   const [quoteDiscount, setQuoteDiscount] = useState(version.quoteDiscountPct);
   const [dirty, setDirty] = useState(false);
   // The lockVersion the lines on screen are based on; saves send it back (optimistic lock).
@@ -831,13 +836,11 @@ function LinesSection({
   const applyBreaks = () => {
     if (breaksIndex === null) return;
     const rows = [...filledBreaks].sort((a, b) => +a.minimumQuantity - +b.minimumQuantity);
-    setLines((current) =>
-      current.map((line, i) =>
-        i === breaksIndex
-          ? { ...line, priceBreaks: rows, breaksLabel: rows.map((row) => `${row.minimumQuantity}+ ${row.price}`).join(" · ") }
-          : line,
-      ),
+    const label = breaksLabel(
+      rows.map((row) => ({ minimumQuantity: +row.minimumQuantity, price: row.price })),
+      (value) => formatMoney(value, currency, i18n.language),
     );
+    setLines((current) => current.map((line, i) => (i === breaksIndex ? { ...line, priceBreaks: rows, breaksLabel: label } : line)));
     setDirty(true);
   };
   const addProducts = async () => {
@@ -1039,7 +1042,7 @@ function LinesSection({
                             <s-badge>
                               {line.choice === "OPTIONAL" ? t("quote.lines.optional") : t("quote.lines.alternative", { group: line.choice })}
                             </s-badge>
-                            {!line.selected && <s-badge tone="neutral">{t("quote.lines.notChosen")}</s-badge>}
+                            {sentToBuyer && !line.selected && <s-badge tone="neutral">{t("quote.lines.notChosen")}</s-badge>}
                           </s-stack>
                         )
                       )}
@@ -1154,7 +1157,7 @@ function LinesSection({
             </s-table-body>
           </s-table>
         )}
-        {lines.some((line) => line.choice) && <s-text color="subdued">{t("quote.lines.choicesHelp")}</s-text>}
+        {status !== "ORDERED" && lines.some((line) => line.choice) && <s-text color="subdued">{t("quote.lines.choicesHelp")}</s-text>}
         {editable && (
           <s-modal
             id="price-breaks-modal"
@@ -1496,7 +1499,7 @@ function MessagesSection({ messages, canWrite }: { messages: LoaderData["message
               ></s-text-area>
               <ErrorBanner result={result} />
               {sent && result.data.emailError && (
-                <s-banner tone="warning">{t("quote.messages.emailFailed", { error: result.data.emailError })}</s-banner>
+                <s-banner tone="warning">{t(`quote.messages.${result.data.emailError}`)}</s-banner>
               )}
               <s-button type="submit" variant="primary" disabled={!body.trim()} {...(fetcher.state !== "idle" ? { loading: true } : {})}>
                 {t("quote.messages.send")}

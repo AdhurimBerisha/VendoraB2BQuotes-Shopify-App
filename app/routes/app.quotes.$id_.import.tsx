@@ -7,7 +7,7 @@ import { z } from "zod";
 import ErrorBanner from "../components/ErrorBanner";
 import usePollWhile from "../components/usePollWhile";
 import db from "../db.server";
-import { runAction } from "../lib/action.server";
+import { runAction, withUserErrors } from "../lib/action.server";
 import { downloadText } from "../lib/download";
 import { NotFoundError, UserError } from "../lib/errors";
 import { parseForm } from "../lib/validation";
@@ -19,7 +19,7 @@ import { getShop } from "../models/shop.server";
 
 const TEMPLATE_CSV = "sku,quantity,price,discount\n";
 
-export const loader = async ({ request, params }: LoaderFunctionArgs) => {
+export const loader = withUserErrors(async ({ request, params }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "import.run");
   const quote = await db.quote.findFirst({
@@ -42,7 +42,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     report,
     reportCsv: report ? reportToCsv(report) : null,
   };
-};
+});
 
 const commitSchema = z.object({
   intent: z.literal("commit"),

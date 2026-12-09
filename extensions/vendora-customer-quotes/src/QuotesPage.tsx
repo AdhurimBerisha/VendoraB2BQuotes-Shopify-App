@@ -24,7 +24,7 @@ const backendFor = (token: string) => {
 type CustomerQuote = {
   id: string;
   label: string;
-  status: "SENT" | "ORDERED" | "DECLINED" | "EXPIRED";
+  status: "REQUESTED" | "SENT" | "ORDERED" | "DECLINED" | "EXPIRED"; // REQUESTED: the buyer asked, staff are preparing it
   total: string;
   currencyCode: string;
   expiresAt: string | null;
@@ -236,16 +236,21 @@ const QuoteCard = (props: {
   const { quote } = props;
   const sent = quote.status === "SENT";
   const past = PAST.includes(quote.status);
+  const requested = quote.status === "REQUESTED";
   return (
     <s-section heading={quote.label}>
       <s-stack direction="block" gap="base">
         <s-stack direction="inline" gap="base" alignItems="center">
           <s-badge tone={sent ? "auto" : "neutral"}>{t(`status.${quote.status}`)}</s-badge>
           {/* Code too, like Shopify's own Orders list ("$862.00 CAD"): "$" alone is ambiguous. */}
-          <s-text type="strong">
-            {formatCurrency(Number(quote.total), { currency: quote.currencyCode })} {quote.currencyCode}
-          </s-text>
-          {quote.expiresAt && (
+          {!requested && (
+            <s-text type="strong">
+              {formatCurrency(Number(quote.total), { currency: quote.currencyCode })} {quote.currencyCode}
+            </s-text>
+          )}
+          {/* The price isn't final until staff send it. */}
+          {requested && <s-text>{t("preparing")}</s-text>}
+          {!requested && quote.expiresAt && (
             <s-text>{t("validUntil", { date: formatDate(new Date(quote.expiresAt), { timeZone: quote.timeZone }) })}</s-text>
           )}
         </s-stack>
@@ -367,7 +372,7 @@ const QuotesPage = () => {
     await load();
   };
 
-  // The new quote is a draft for staff; it shows up here once they send it.
+  // The new quote is a draft for staff; it shows under Open as Requested until they send it.
   const again = async (id: string, message: string) => {
     try {
       const data: { quoteLabel: string } = await api(`/api/customer/quotes/${id}`, {
@@ -379,6 +384,7 @@ const QuotesPage = () => {
       console.error("Vendora request again failed", error);
       shopify.toast.show(t(String(error).includes("429") ? "againLimited" : "actionError"));
     }
+    await load();
   };
 
   // M12.5: the page reloads so the thread shows the new message.

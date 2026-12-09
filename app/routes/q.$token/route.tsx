@@ -1,9 +1,11 @@
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { useState } from "react";
 import { data, isRouteErrorResponse, redirect, useLoaderData, useRouteError } from "react-router";
+import { ZodError, z } from "zod";
 import { UserError } from "../../lib/errors";
 import { localDateString } from "../../lib/dates";
 import { createI18n } from "../../lib/i18n";
+import { parseForm } from "../../lib/validation";
 import { D, formatMoney } from "../../lib/money";
 import { breaksLabel, chosenTotal, quotedUnitPrice } from "../../models/pricing";
 import { listMessages } from "../../models/messages.server";
@@ -74,29 +76,32 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   );
 };
 
+const messageSchema = z.object({ intent: z.literal("message"), body: z.string() });
+// M12.4: ticked optional lines and one pick per alternative group ("group-A" … "group-E"), all as line ids.
+const acceptSchema = z
+  .object({
+    poNumber: z.string().default(""),
+    optional: z.union([z.string(), z.array(z.string())]).default([]).transform((ids) => [ids].flat()),
+  })
+  .catchall(z.string());
+
 // M9.3: the accept form posts the PO number here, then the buyer goes on to Shopify's checkout.
 export const action = async ({ request, params }: ActionFunctionArgs) => {
   const form = await request.formData();
   const token = params.token ?? "";
-  if (form.get("intent") === "message") {
-    try {
-      const status = await postPublicMessage(request, token, String(form.get("body") ?? ""));
-      return redirect(`/q/${token}?message=${status}#messages`, { headers: PUBLIC_HEADERS });
-    } catch (error) {
-      if (error instanceof UserError) throw new Response("Bad request", { status: 400, headers: PUBLIC_HEADERS });
-      throw error;
-    }
-  }
-  const poNumber = String(form.get("poNumber") ?? "");
-  // M12.4: ticked optional lines and one pick per alternative group, all as line ids.
-  const groupKeys = [...new Set([...form.keys()].filter((key) => key.startsWith("group-")))];
-  const picked = [...form.getAll("optional"), ...groupKeys.map((key) => form.get(key))].map(String);
   try {
-    const to = await acceptPublicQuote(request, token, poNumber, picked);
+    if (form.get("intent") === "message") {
+      const { body } = parseForm(form, messageSchema);
+      const status = await postPublicMessage(request, token, body);
+      return redirect(`/q/${token}?message=${status}#messages`, { headers: PUBLIC_HEADERS });
+    }
+    const { poNumber, optional, ...rest } = parseForm(form, acceptSchema);
+    const groups = Object.entries(rest).flatMap(([key, id]) => (key.startsWith("group-") ? [String(id)] : []));
+    const to = await acceptPublicQuote(request, token, poNumber, [...optional, ...groups]);
     return redirect(to, { headers: PUBLIC_HEADERS });
   } catch (error) {
-    // Too long (the field has maxLength) or the quote just closed: nothing useful to show but an error.
-    if (error instanceof UserError) throw new Response("Bad request", { status: 400, headers: PUBLIC_HEADERS });
+    // A tampered form, too long (the fields have maxLength) or the quote just closed: nothing useful to show but an error.
+    if (error instanceof UserError || error instanceof ZodError) throw new Response("Bad request", { status: 400, headers: PUBLIC_HEADERS });
     throw error;
   }
 };
