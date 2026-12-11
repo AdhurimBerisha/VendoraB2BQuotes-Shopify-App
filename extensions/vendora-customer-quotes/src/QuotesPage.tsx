@@ -367,7 +367,7 @@ const QuotesPage = () => {
       shopify.toast.show(t(action === "decline" ? "declined" : "changesSent"));
     } catch (error) {
       console.error("Vendora quote action failed", error);
-      shopify.toast.show(t("actionError"));
+      shopify.toast.show(t(String(error).includes("429") ? "againLimited" : "actionError"));
     }
     await load();
   };
