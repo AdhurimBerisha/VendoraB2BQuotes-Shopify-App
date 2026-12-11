@@ -357,8 +357,10 @@ const QuotesPage = () => {
     setLoadingMore(null);
   };
 
+  // Once on open; load reads no state, so it can't go stale.
   useEffect(() => {
     load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const act = async (id: string, action: QuoteAction, message: string, reason?: DeclineReason) => {
