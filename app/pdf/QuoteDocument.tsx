@@ -66,9 +66,9 @@ const QuoteDocument = ({ q }: { q: QuotePdfData }) => {
             <Text style={styles.muted}>
               {t("pdf.version", { version: q.version })} · {t("pdf.issued", { date: q.issuedAt })}
             </Text>
-            {q.expiresAt && <Text style={styles.muted}>{t("pdf.validUntil", { date: q.expiresAt })}</Text>}
-            {q.poNumber && <Text style={styles.muted}>{t("pdf.poNumber", { po: q.poNumber })}</Text>}
-            {q.paymentTerms && <Text style={styles.muted}>{q.paymentTerms}</Text>}
+            {!!q.expiresAt && <Text style={styles.muted}>{t("pdf.validUntil", { date: q.expiresAt })}</Text>}
+            {!!q.poNumber && <Text style={styles.muted}>{t("pdf.poNumber", { po: q.poNumber })}</Text>}
+            {!!q.paymentTerms && <Text style={styles.muted}>{q.paymentTerms}</Text>}
           </View>
         </View>
 
@@ -101,7 +101,7 @@ const QuoteDocument = ({ q }: { q: QuotePdfData }) => {
             <Text style={styles.cSku}>{line.sku}</Text>
             <View style={styles.cTitle}>
               <Text>{line.title}</Text>
-              {line.priceBreaks && <Text style={styles.muted}>{t("publicQuote.priceBreaks", { breaks: line.priceBreaks })}</Text>}
+              {!!line.priceBreaks && <Text style={styles.muted}>{t("publicQuote.priceBreaks", { breaks: line.priceBreaks })}</Text>}
               {line.choice !== null && (
                 <Text style={styles.muted}>
                   {line.choice === "OPTIONAL" ? t("publicQuote.optional") : t("publicQuote.option", { group: line.choice })}
@@ -133,13 +133,13 @@ const QuoteDocument = ({ q }: { q: QuotePdfData }) => {
           {q.hasChoices && <Text style={styles.muted}>{t("pdf.choicesNote")}</Text>}
         </View>
 
-        {q.note && (
+        {!!q.note && (
           <View style={styles.block}>
             <Text style={styles.th}>{t("pdf.notes")}</Text>
             <Text>{q.note}</Text>
           </View>
         )}
-        {q.terms && (
+        {!!q.terms && (
           <View style={styles.block}>
             <Text style={styles.th}>{t("pdf.terms")}</Text>
             <Text>{q.terms}</Text>
