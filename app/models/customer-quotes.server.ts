@@ -112,7 +112,7 @@ const listCustomerQuotes = async (
   const nextCursor = page && rows.length > take ? quotes[take - 1].id : null;
   // M10.3: opening this page shows the buyer every quote waiting for them, so it counts as a view.
   for (const quote of quotes) {
-    if (quote.status === "SENT") await recordView(quote, quote.currentVersion?.versionNumber ?? 1, "account");
+    await recordView(quote, quote.currentVersion?.versionNumber ?? 1, "account"); // SENT ones only
   }
   const now = Date.now();
   const list = quotes.map((quote) => {

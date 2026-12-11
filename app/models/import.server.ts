@@ -230,7 +230,7 @@ const startImport = async (actor: StaffActor, quoteId: string, file: File) => {
   if (file.size > MAX_BYTES) throw new UserError("import.errors.tooLarge", { maxMb: 5 });
   const quote = await db.quote.findFirst({ where: { id: quoteId, shop: actor.shop }, include: { currentVersion: true } });
   if (!quote?.currentVersion) throw new NotFoundError();
-  if (quote.currentVersion.lockedAt) throw new UserError("quote.errors.versionLocked");
+  if (quote.status !== "DRAFT" || quote.currentVersion.lockedAt) throw new UserError("quote.errors.versionLocked");
 
   const text = await file.text();
   const rows = parseCsv(text); // structure errors are UserErrors, shown before anything is stored

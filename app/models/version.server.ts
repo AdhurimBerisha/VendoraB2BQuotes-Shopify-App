@@ -261,7 +261,8 @@ const saveDraftLines = async (
       include: { currentVersion: true },
     });
     if (!quote?.currentVersion) throw new NotFoundError();
-    if (quote.currentVersion.lockedAt) throw new ConflictError("quote.errors.versionLocked");
+    // A draft that was cancelled or expired keeps an unlocked version: closed is read-only too.
+    if (quote.status !== "DRAFT" || quote.currentVersion.lockedAt) throw new ConflictError("quote.errors.versionLocked");
 
     const bumped = await tx.quote.updateMany({
       where: { id: quoteId, shop: actor.shop, lockVersion },

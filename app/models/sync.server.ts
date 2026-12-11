@@ -27,6 +27,9 @@ const STALE_MS = 2 * 60_000;
 // Shopify's invoiceSentAt vs our invoiceRequestedAt come from different clocks.
 const CLOCK_SKEW_MS = 60_000;
 
+// Closed without an order: their draft order is deleted (cancelQuote, expireQuote, customerAction).
+const CLOSED_DRAFT = ["CANCELLED", "EXPIRED", "DECLINED"];
+
 // Thrown when another attempt holds the quote; the job throws so pg-boss retries later.
 class SyncInFlight extends Error {}
 
@@ -106,8 +109,9 @@ const runSync = async (admin: AdminApiContext, job: SyncJob) => {
   }
 
   try {
-    // An upsert queued before a cancel or expiry may claim the quote first: it deletes too.
-    if (job.op === "delete" || quote.status === "CANCELLED" || quote.status === "EXPIRED") await doDelete(admin, quote);
+    // An upsert queued before a cancel, expiry or decline may claim the quote first, and "Retry" after a
+    // failed delete queues an upsert: on a closed quote both delete, never re-create the draft order.
+    if (job.op === "delete" || CLOSED_DRAFT.includes(quote.status)) await doDelete(admin, quote);
     else await doUpsert(admin, quote, job.send);
   } catch (error) {
     if (error instanceof ShopifyThrottled) {

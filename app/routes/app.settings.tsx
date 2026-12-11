@@ -77,8 +77,8 @@ const saveMemberSchema = z.object({
   intent: z.literal("saveMember"),
   staffId: z.string().min(1),
   role: z.enum(["OWNER", "MANAGER", "REP", "VIEWER"]),
-  // M11.1: empty = the shop's discount limit
-  maxDiscountPct: z.preprocess((value) => (value === "" ? null : value), z.coerce.number().nullable()),
+  // M11.1: empty = the shop's discount limit. Range checked here too, so a bad limit doesn't leave the role saved alone.
+  maxDiscountPct: z.preprocess((value) => (value === "" ? null : value), z.coerce.number().min(0).max(100).nullable()),
 });
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -227,6 +227,7 @@ function GeneralSection({ general }: { general: ManageData["general"] }) {
     <s-section heading={t("settings.general.title")}>
       <fetcher.Form method="post">
         <input type="hidden" name="intent" value="saveGeneral" />
+        <input type="hidden" name="loadedNextQuoteNumber" value={String(general.nextQuoteNumber)} />
         <s-stack direction="block" gap="base">
           <s-grid gridTemplateColumns="1fr 1fr" gap="base">
             <s-text-field

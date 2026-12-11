@@ -116,7 +116,8 @@ export const loader = withUserErrors(async ({ request, params }: LoaderFunctionA
     },
     version: version && {
       number: version.versionNumber,
-      locked: !!version.lockedAt,
+      // A cancelled or expired draft keeps an unlocked version, but it's closed (saveDraftLines).
+      locked: !!version.lockedAt || quote.status !== "DRAFT",
       quoteDiscountPct: percentText(version.quoteDiscountPct),
       listTotal: money(version.listTotal),
       discountTotal: money(version.discountTotal),
@@ -972,7 +973,7 @@ function LinesSection({
             )}
           </s-banner>
         )}
-        {version.locked && <s-text color="subdued">{t("quote.lines.locked")}</s-text>}
+        {version.locked && !["ORDERED", "CANCELLED"].includes(status) && <s-text color="subdued">{t("quote.lines.locked")}</s-text>}
         {lines.length === 0 ? (
           <s-paragraph>{t("quote.lines.empty")}</s-paragraph>
         ) : (

@@ -297,6 +297,18 @@ test("an upsert that claims a cancelled quote deletes instead", async () => {
   expect(shopify.drafts).toHaveLength(0);
 });
 
+test("Retry (an upsert) on a declined quote whose delete failed deletes, never re-creates", async () => {
+  const shopify = fakeShopify();
+  const quote = await queuedQuote();
+  await runSync(shopify.admin, upsert(quote.id));
+  await db.quote.update({ where: { id: quote.id }, data: { status: "DECLINED", syncStatus: "QUEUED" } });
+
+  await runSync(shopify.admin, upsert(quote.id));
+
+  expect(shopify.calls.update).toBe(0);
+  expect(shopify.drafts).toHaveLength(0);
+});
+
 // send-invoice: an APPROVED quote whose version is synced to a draft order.
 const syncedApprovedQuote = async (shopify: ReturnType<typeof fakeShopify>) => {
   const quote = await testQuote(SHOP, { overrides: { status: "APPROVED" } });

@@ -26,7 +26,7 @@ type ExportQuote = {
   currentVersion: { id: string; subtotal: Money; total: Money } | null;
 };
 
-const NO_LINE = { sku: "", product: "", quantity: "", unitPrice: "", discountPct: "", lineTotal: "" };
+const NO_LINE = { sku: "", product: "", quantity: "", unitPrice: "", discountPct: "", lineTotal: "", lineType: "", chosen: "" };
 
 // Each quote row repeated once per line of its current version (once, with empty line columns,
 // when it has none). Lines belong to the quotes already filtered by shop.
@@ -62,6 +62,9 @@ const withLineColumns = async <Row extends object>(quotes: ExportQuote[], quoteR
       unitPrice: toShopifyAmount(line.overridePrice ?? line.catalogPrice, quote.currencyCode),
       discountPct: line.discountPct?.toString() ?? "",
       lineTotal: toShopifyAmount(line.lineTotal, quote.currencyCode),
+      // M12.4: "" = required, OPTIONAL or an alternative group; chosen = in the total and the draft order.
+      lineType: line.choice ?? "",
+      chosen: line.selected ? "yes" : "no",
       ...costColumns,
       ...(withCosts && line.unitCost
         ? {

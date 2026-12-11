@@ -207,6 +207,12 @@ test("a token for shop A with shop B's quote id → 404 (scenario 4)", async () 
   expect(await statusOf(get(tokenFor(SHOP_A, quoteOfB.id)))).toBe(404);
 });
 
+test("opening an ordered quote's link logs no view (no 'viewed' email to the rep)", async () => {
+  const quote = await testQuote(SHOP_A, { overrides: { status: "ORDERED" } });
+  await get(tokenFor(SHOP_A, quote.id));
+  expect(await views(SHOP_A, quote.id)).toBe(0);
+});
+
 test("v1 link after v2 exists: superseded, no lines or total", async () => {
   const quote = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
   const v2 = await db.quoteVersion.create({ data: { quoteId: quote.id, versionNumber: 2 } });

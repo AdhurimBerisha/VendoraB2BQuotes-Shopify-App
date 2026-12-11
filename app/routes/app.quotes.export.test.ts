@@ -91,3 +91,15 @@ test("M10.2: cost columns only for staff Shopify lets see costs", async () => {
   expect(hidden[0]).not.toHaveProperty("unitCost");
   expect(hidden[0]).not.toHaveProperty("marginPct");
 });
+
+test("M12.4: line type and whether the buyer's total includes the line", async () => {
+  const quote = await testQuote(SHOP, { lines: 2 });
+  await db.quoteLine.updateMany({ where: { versionId: quote.currentVersionId!, position: 1 }, data: { choice: "OPTIONAL", selected: false } });
+
+  const rows = (await exportRows("?lines=1")).filter((row) => row.quoteId === quote.id);
+
+  expect(rows.map((row) => [row.lineType, row.chosen])).toEqual([
+    ["", "yes"],
+    ["OPTIONAL", "no"],
+  ]);
+});
