@@ -268,27 +268,22 @@ const commitImport = async (actor: StaffActor, importId: string, mode: "append" 
     const version = quote.currentVersion;
     if (!version) throw new NotFoundError();
     const incoming = (imp.lines as ImportLine[] | null) ?? [];
-    const byVariant = new Map<string, DraftLineInput>(
-      mode === "replace"
-        ? []
-        : version.lines.map((line) => [line.variantId ?? line.id, toLineInput(line)]),
-    );
+    // Every existing line stays (M12.4: one variant may be on several lines, e.g. as alternatives). An
+    // imported row adds to the variant's required line, or becomes a new required line.
+    const lines: DraftLineInput[] = mode === "replace" ? [] : version.lines.map(toLineInput);
     for (const line of incoming) {
-      const existing = byVariant.get(line.variantId);
-      byVariant.set(
-        line.variantId,
-        existing
-          ? { ...existing, quantity: existing.quantity + line.quantity }
-          : {
-              variantId: line.variantId,
-              quantity: line.quantity,
-              overridePrice: line.overridePrice === null ? null : D(line.overridePrice),
-              discountPct: line.discountPct === null ? null : D(line.discountPct),
-            },
-      );
+      const index = lines.findIndex((existing) => "variantId" in existing && existing.variantId === line.variantId && !existing.choice);
+      if (index >= 0) lines[index] = { ...lines[index], quantity: lines[index].quantity + line.quantity };
+      else
+        lines.push({
+          variantId: line.variantId,
+          quantity: line.quantity,
+          overridePrice: line.overridePrice === null ? null : D(line.overridePrice),
+          discountPct: line.discountPct === null ? null : D(line.discountPct),
+        });
     }
     // Prices again from Shopify, optimistic lock, locked-version check: all in saveDraftLines.
-    await saveDraftLines(actor, quote.id, quote.lockVersion, [...byVariant.values()], version.quoteDiscountPct);
+    await saveDraftLines(actor, quote.id, quote.lockVersion, lines, version.quoteDiscountPct);
     await db.$transaction(async (tx) => {
       await tx.import.update({ where: { id: imp.id }, data: { lines: Prisma.DbNull } });
       await audit(tx, actor, quote.id, "import.committed", { importId: imp.id, lines: incoming.length, mode });

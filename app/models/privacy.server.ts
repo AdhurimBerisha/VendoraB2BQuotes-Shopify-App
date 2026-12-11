@@ -21,15 +21,26 @@ const redactShop = async (shop: string) => {
 
 const redactCustomer = async (shop: string, customerId: number) => {
   const gid = customerGid(customerId);
+  // In order: the attention update finds the quotes by this customer's history, before it is anonymised.
   await db.$transaction([
     db.quote.updateMany({
       where: { shop, contactCustomerId: gid },
       data: { contactCustomerId: "redacted", companyContactId: "redacted" },
     }),
-    db.auditEvent.updateMany({
-      where: { shop, actorType: "CUSTOMER", actorId: gid },
-      data: { actorId: "redacted" },
-    }),
+    // What they wrote when asking for changes, kept on the quote's attention item until a new version.
+    db.$executeRaw`
+      UPDATE "Quote" SET attention = (
+        SELECT jsonb_agg(CASE WHEN item->>'code' = 'CHANGES_REQUESTED' THEN item - 'message' ELSE item END)
+        FROM jsonb_array_elements(attention) AS item
+      )
+      WHERE shop = ${shop} AND jsonb_typeof(attention) = 'array' AND id IN (
+        SELECT "quoteId" FROM "AuditEvent"
+        WHERE shop = ${shop} AND "actorType" = 'CUSTOMER' AND "actorId" = ${gid} AND action = 'quote.changes_requested'
+      )`,
+    // History entries keep what happened, not the text they wrote (decline and change requests).
+    db.$executeRaw`
+      UPDATE "AuditEvent" SET "actorId" = 'redacted', data = data - 'message'
+      WHERE shop = ${shop} AND "actorType" = 'CUSTOMER' AND "actorId" = ${gid}`,
     db.quoteMessage.deleteMany({ where: { shop, customerId: gid } }), // M12.5: what they wrote
   ]);
 };
@@ -37,14 +48,30 @@ const redactCustomer = async (shop: string, customerId: number) => {
 // Stores the customer's data for the merchant to hand over (download UI: M2.8).
 const collectCustomerData = async (shop: string, customerId: number) => {
   const gid = customerGid(customerId);
-  const [quotes, messages] = await Promise.all([
-    db.quote.findMany({
-      // M12.5: also quotes where they wrote but aren't the contact (a colleague's company quote).
-      where: { shop, OR: [{ contactCustomerId: gid }, { messages: { some: { customerId: gid } } }] },
-      include: { versions: { include: { lines: true }, orderBy: { versionNumber: "asc" } } },
-    }),
+  const [messages, written] = await Promise.all([
     db.quoteMessage.findMany({ where: { shop, customerId: gid }, orderBy: { createdAt: "asc" } }), // M12.5
+    // A decline's message is only in the history (a change request's is also a QuoteMessage).
+    db.auditEvent.findMany({
+      where: { shop, actorType: "CUSTOMER", actorId: gid, action: "quote.declined" },
+      orderBy: { createdAt: "asc" },
+    }),
   ]);
+  const declines = written.flatMap((event) => {
+    const message = (event.data as { message?: unknown } | null)?.message;
+    return typeof message === "string" && message ? [{ quoteId: event.quoteId, body: message, createdAt: event.createdAt }] : [];
+  });
+  const quotes = await db.quote.findMany({
+    // M12.5: also quotes where they wrote but aren't the contact (a colleague's company quote).
+    where: {
+      shop,
+      OR: [
+        { contactCustomerId: gid },
+        { messages: { some: { customerId: gid } } },
+        { id: { in: declines.flatMap((decline) => (decline.quoteId ? [decline.quoteId] : [])) } },
+      ],
+    },
+    include: { versions: { include: { lines: true }, orderBy: { versionNumber: "asc" } } },
+  });
   await db.privacyRequest.create({
     data: {
       shop,
@@ -70,8 +97,9 @@ const collectCustomerData = async (shop: string, customerId: number) => {
         })),
         draftOrderId: quote.draftOrderId,
         createdAt: quote.createdAt.toISOString(),
-        messages: messages
+        messages: [...messages, ...declines]
           .filter((message) => message.quoteId === quote.id)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
           .map((message) => ({ body: message.body, createdAt: message.createdAt.toISOString() })),
       })),
     },

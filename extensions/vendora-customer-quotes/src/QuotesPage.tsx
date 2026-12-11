@@ -8,7 +8,8 @@ import { useEffect, useState } from "preact/hooks";
 // `shopify app dev` prints; don't commit that line (the tunnel changes every run).
 const BACKENDS: Record<string, string> = {
   "998fc0d45282e0a52c16dea36aaf686b": "https://vendora-xxys.onrender.com", // vendora (production)
-  b278ef44271f858d91b9874d5698fdc9: "https://vendora-staging-f4u9.onrender.com", // Vendora Staging};
+  b278ef44271f858d91b9874d5698fdc9: "https://vendora-staging-f4u9.onrender.com", // Vendora Staging
+};
 
 const backendFor = (token: string) => {
   const payload = token.split(".")[1] ?? "";

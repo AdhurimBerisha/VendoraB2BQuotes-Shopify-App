@@ -95,6 +95,26 @@ test("commit (append) where SNOW-MIN-01 is already on the quote × 5: quantity b
   expect(line.quantity).toBe(20);
 });
 
+test("commit (append) keeps every line of a variant that is on several (alternatives)", async () => {
+  const quote = await testQuote(SHOP);
+  const versionId = quote.currentVersionId!;
+  await db.quoteLine.updateMany({ where: { versionId }, data: { variantId: HYD, quantity: 1, choice: "A" } });
+  await db.quoteLine.create({
+    data: { versionId, position: 1, variantId: HYD, titleSnapshot: "Hydrant", quantity: 2, catalogPrice: 600, lineTotal: 1200, choice: "A" },
+  });
+  const actor = staff(SHOP, shopify.admin);
+  const imp = await startImport(actor, quote.id, csvFile("sku,quantity\nSNOW-HYD-01,3"));
+
+  await commitImport(actor, imp.id, "append");
+
+  const lines = await db.quoteLine.findMany({ where: { versionId }, orderBy: { position: "asc" } });
+  expect(lines.map((line) => [line.variantId, line.quantity, line.choice])).toEqual([
+    [HYD, 1, "A"],
+    [HYD, 2, "A"],
+    [HYD, 3, null], // the imported row: a new required line, the alternatives untouched
+  ]);
+});
+
 test("commit (replace) keeps only the imported lines", async () => {
   const quote = await testQuote(SHOP);
   const actor = staff(SHOP, shopify.admin);
