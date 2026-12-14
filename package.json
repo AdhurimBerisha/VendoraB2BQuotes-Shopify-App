@@ -47,7 +47,7 @@
     "@shopify/shopify-app-react-router": "^4.0.6",
     "@shopify/shopify-app-session-storage-prisma": "^11.0.6",
     "i18next": "^26.5.12",
-    "isbot": "^5.2.4",
+    "isbot": "^5.2.5",
     "nodemailer": "^10.6.1",
     "papaparse": "^5.7.0",
     "pg-boss": "^12.38.2",
