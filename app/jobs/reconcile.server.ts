@@ -7,11 +7,11 @@ import { ShopifyThrottled } from "../shopify/client.server";
 import { getDraftForReconcile } from "../shopify/draft-orders.server";
 import { getVariantPrices } from "../shopify/products.server";
 import type { SystemActor } from "../models/actor";
-import { attentionItems, withoutItems } from "../models/attention";
-import { raise } from "../models/attention.server";
+import { attentionItems } from "../models/attention";
+import { clearAttention, raise } from "../models/attention.server";
 import { audit } from "../models/audit.server";
-import { notify } from "../models/notify.server";
-import { transition } from "../models/quote.server";
+import { TRANSITIONS } from "../models/quote.server";
+import { markOrdered } from "../models/webhooks.server";
 import { checkB2b, isInstalled } from "../models/shop.server";
 import type { SyncJob } from "../models/sync.server";
 import { linesKey } from "../models/pricing";
@@ -24,6 +24,8 @@ import { enqueue, getBoss } from "./queue.server";
 type Deps = { getAdmin: (shop: string) => Promise<AdminApiContext> };
 const defaultDeps: Deps = { getAdmin: async (shop) => (await unauthenticated.admin(shop)).admin };
 
+// Open quotes with a draft order (a revision keeps the last sent version's draft order until it is approved).
+const ORDERABLE: readonly string[] = TRANSITIONS.order;
 const SPREAD_SECONDS = 1800;
 const STUCK_MS = 60 * 60_000;
 
@@ -51,7 +53,7 @@ const checkQuote = async (admin: AdminApiContext, shop: string, quote: OpenQuote
   return db.$transaction(async (tx) => {
     // Re-read inside the transaction: a webhook or sync may have changed it meanwhile.
     const current = await tx.quote.findFirst({ where: { id: quote.id, shop } });
-    if (!current || current.draftOrderId !== draftOrderId || !["APPROVED", "SENT"].includes(current.status)) return "skipped";
+    if (!current || current.draftOrderId !== draftOrderId || !ORDERABLE.includes(current.status)) return "skipped";
     if (current.syncStatus === "QUEUED" || current.syncStatus === "SYNCING") return "skipped"; // our sync is writing it
 
     if (!draft) {
@@ -63,11 +65,13 @@ const checkQuote = async (admin: AdminApiContext, shop: string, quote: OpenQuote
     }
     if (draft.status === "COMPLETED" && draft.order) {
       // Missed draft_orders/update on completion (same as onDraftUpdate).
-      await transition(tx, shop, quote.id, "order", "ORDERED", { orderId: draft.order.id });
-      await audit(tx, actor, quote.id, "quote.ordered", { orderId: draft.order.id, via: "reconcile" });
-      await notify(tx, shop, "quoteOrdered", { kind: "user", userId: current.assignedToUserId }, { quoteId: quote.id });
+      await markOrdered(tx, actor, current, draft.order.id, "reconcile");
       return "ordered";
     }
+    // This state of the draft order was already seen (its webhook, our own sync, or an earlier run):
+    // a change in it was flagged then and maybe resolved since ("Keep Shopify's version"); don't flag it again.
+    const draftUpdatedAt = new Date(draft.updatedAt);
+    if (current.shopifyUpdatedAt && draftUpdatedAt <= current.shopifyUpdatedAt) return "ok";
     const synced = quote.versions.find((version) => version.id === current.syncedVersionId);
     if (!synced) return "ok";
     // M12.4: only the chosen lines are in the draft order.
@@ -78,7 +82,7 @@ const checkQuote = async (admin: AdminApiContext, shop: string, quote: OpenQuote
     if (ours === theirs) return "ok";
     const known = attentionItems(current.attention).find((item) => item.code === "CHANGED_IN_SHOPIFY");
     if (known?.data?.theirs === theirs) return "ok"; // already flagged, nothing new
-    await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "NEEDS_ATTENTION" } });
+    await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "NEEDS_ATTENTION", shopifyUpdatedAt: draftUpdatedAt } });
     await raise(tx, shop, quote.id, { code: "CHANGED_IN_SHOPIFY", data: { ours, theirs } });
     await audit(tx, actor, quote.id, "attention.raised", { code: "CHANGED_IN_SHOPIFY", via: "reconcile" });
     return "changed";
@@ -99,9 +103,8 @@ const checkStock = async (admin: AdminApiContext, shop: string, quote: OpenQuote
   });
   const flagged = attentionItems(quote.attention).some((item) => item.code === "OUT_OF_STOCK");
   if (short.length === 0) {
-    if (flagged) {
-      await db.quote.update({ where: { id: quote.id }, data: { attention: withoutItems(quote.attention, ["OUT_OF_STOCK"]) ?? Prisma.DbNull } });
-    }
+    // `quote` was read when the run started: clear from the attention as it is now.
+    if (flagged) await db.$transaction((tx) => clearAttention(tx, shop, quote.id, ["OUT_OF_STOCK"]));
     return false;
   }
   if (flagged) return false; // already told; don't email every night
@@ -121,7 +124,7 @@ const runReconcileShop = async (shop: string, deps: Deps = defaultDeps) => {
   await checkB2b(admin, shop); // M5.3: daily check that the store still has B2B (sets or clears the banner)
   await getBoss(); // notify and enqueue send jobs inside transactions (see enqueue)
   const quotes = await db.quote.findMany({
-    where: { shop, draftOrderId: { not: null }, status: { in: ["APPROVED", "SENT"] } },
+    where: { shop, draftOrderId: { not: null }, status: { in: [...ORDERABLE] } },
     include: { versions: { include: { lines: true } } },
   });
 

@@ -4,13 +4,14 @@ import db from "../db.server";
 import { unauthenticated } from "../shopify.server";
 import { addDraftTags, getSubmittedDraft, quoteTag } from "../shopify/draft-orders.server";
 import { getCompanyLocation } from "../shopify/companies.server";
-import type { WebhookActor } from "./actor";
-import { raise } from "./attention.server";
+import { Prisma } from "@prisma/client";
+import type { SystemActor, WebhookActor } from "./actor";
+import { clearAttention, raise } from "./attention.server";
 import { notify } from "./notify.server";
 import { audit } from "./audit.server";
 import { type LineProblem, linesKey } from "./pricing";
 import { createRequestedQuote } from "./quote-request.server";
-import { type QuoteStatus, transition } from "./quote.server";
+import { type QuoteStatus, TRANSITIONS, transition } from "./quote.server";
 
 // Shopify webhook payloads (REST shape: numeric ids, snake_case), only the fields we read.
 type DraftOrderPayload = {
@@ -26,8 +27,26 @@ type GetAdmin = (shop: string) => Promise<AdminApiContext>;
 const defaultGetAdmin: GetAdmin = async (shop) => (await unauthenticated.admin(shop)).admin;
 
 const ACTIVE: QuoteStatus[] = ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"];
+const ORDERABLE: readonly string[] = TRANSITIONS.order;
 const gid = (type: string, id: number) => `gid://shopify/${type}/${id}`;
 const webhookActor = (shop: string, topic: string): WebhookActor => ({ type: "WEBHOOK", shop, reason: topic });
+
+// Scenario 1: the quote's draft order was completed in Shopify. With a revision open, what was paid is
+// the synced (last sent) version, so it is the current one again; the unapproved revision stays in history.
+const markOrdered = async (
+  tx: Prisma.TransactionClient,
+  actor: WebhookActor | SystemActor,
+  quote: { id: string; shop: string; status: string; currentVersionId: string | null; syncedVersionId: string | null; assignedToUserId: bigint | null },
+  orderId: string,
+  via?: string,
+) => {
+  await transition(tx, quote.shop, quote.id, "order", "ORDERED", { orderId });
+  if (quote.syncedVersionId && quote.syncedVersionId !== quote.currentVersionId) {
+    await tx.quote.update({ where: { id: quote.id }, data: { currentVersionId: quote.syncedVersionId } });
+  }
+  await audit(tx, actor, quote.id, "quote.ordered", { orderId, from: quote.status, ...(via ? { via } : {}) });
+  await notify(tx, quote.shop, "quoteOrdered", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
+};
 
 const processWebhook = async (topic: string, shop: string, payload: unknown, getAdmin = defaultGetAdmin) => {
   logger.info({ topic, shop }, "processing webhook");
@@ -45,6 +64,7 @@ const processWebhook = async (topic: string, shop: string, payload: unknown, get
       if (product.status && product.status !== "active") {
         return onProductGone(shop, product, "PRODUCT_NOT_ACTIVE");
       }
+      if (product.status === "active") return onProductActive(shop, product);
       return;
     }
     default:
@@ -72,10 +92,8 @@ const onDraftUpdate = async (shop: string, payload: DraftOrderPayload) => {
     if (payload.status === "completed" && payload.order_id) {
       // Scenario 1: Shopify completes a draft order only once.
       const orderId = gid("Order", payload.order_id);
-      if (quote.status === "APPROVED" || quote.status === "SENT") {
-        await transition(tx, shop, quote.id, "order", "ORDERED", { orderId });
-        await audit(tx, actor, quote.id, "quote.ordered", { orderId });
-        await notify(tx, shop, "quoteOrdered", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
+      if (ORDERABLE.includes(quote.status)) {
+        await markOrdered(tx, actor, quote, orderId);
       } else if (quote.status !== "ORDERED") {
         // e.g. the buyer paid just before the quote was cancelled: keep the order, tell a human.
         await tx.quote.update({ where: { id: quote.id }, data: { orderId } });
@@ -178,6 +196,8 @@ const onDraftDelete = async (shop: string, payload: { id: number }) => {
   });
 };
 
+const problemsOf = (line: { problems: Prisma.JsonValue }) => (line.problems as LineProblem[] | null) ?? [];
+
 // Scenario 9: flag the product's lines on the current version of every open quote.
 // Older versions stay as they were.
 const onProductGone = async (
@@ -190,14 +210,46 @@ const onProductGone = async (
     where: { productId, version: { currentOf: { is: { shop, status: { in: ACTIVE } } } } },
     include: { version: { select: { quoteId: true } } },
   });
+  // Quotes that needed no attention before: one email for all of them, not one per quote.
+  const newlyFlagged = new Set<string>();
   for (const line of lines) {
-    const problems = new Set([...((line.problems as LineProblem[] | null) ?? []), code]);
+    const problems = new Set([...problemsOf(line), code]);
     await db.$transaction(async (tx) => {
       await tx.quoteLine.update({ where: { id: line.id }, data: { problems: [...problems] } });
-      await raise(tx, shop, line.version.quoteId, { code, data: { productId, title: line.titleSnapshot } });
+      const item = { code, data: { productId, title: line.titleSnapshot } };
+      if (await raise(tx, shop, line.version.quoteId, item, { quiet: true })) newlyFlagged.add(line.version.quoteId);
     });
   }
-  logger.info({ shop, productId, code, lines: lines.length }, "product lines flagged");
+  const [firstQuoteId] = newlyFlagged;
+  if (newlyFlagged.size === 1) {
+    await notify(db, shop, "needsAttention", { kind: "managers" }, { quoteId: firstQuoteId });
+  } else if (firstQuoteId) {
+    const product = lines[0]?.titleSnapshot ?? "";
+    await notify(db, shop, "productInactive", { kind: "managers" }, { quoteId: firstQuoteId, count: newlyFlagged.size, product });
+  }
+  logger.info({ shop, productId, code, lines: lines.length, emailedFor: newlyFlagged.size }, "product lines flagged");
 };
 
-export { processWebhook };
+// Active again (e.g. set to draft by mistake): take back the PRODUCT_NOT_ACTIVE flags, and the
+// quote's attention item once none of its lines is inactive any more.
+const onProductActive = async (shop: string, payload: ProductPayload) => {
+  const productId = gid("Product", payload.id);
+  const lines = await db.quoteLine.findMany({
+    where: { productId, version: { currentOf: { is: { shop, status: { in: ACTIVE } } } } },
+    include: { version: { select: { quoteId: true } } },
+  });
+  const flagged = lines.filter((line) => problemsOf(line).includes("PRODUCT_NOT_ACTIVE"));
+  for (const line of flagged) {
+    await db.$transaction(async (tx) => {
+      const problems = problemsOf(line).filter((problem) => problem !== "PRODUCT_NOT_ACTIVE");
+      await tx.quoteLine.update({ where: { id: line.id }, data: { problems: problems.length ? problems : Prisma.DbNull } });
+      const versionLines = await tx.quoteLine.findMany({ where: { versionId: line.versionId }, select: { problems: true } });
+      if (!versionLines.some((other) => problemsOf(other).includes("PRODUCT_NOT_ACTIVE"))) {
+        await clearAttention(tx, shop, line.version.quoteId, ["PRODUCT_NOT_ACTIVE"]);
+      }
+    });
+  }
+  if (flagged.length) logger.info({ shop, productId, lines: flagged.length }, "product active again, lines unflagged");
+};
+
+export { markOrdered, processWebhook };

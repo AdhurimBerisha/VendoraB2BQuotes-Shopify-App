@@ -124,6 +124,9 @@ const decide = async (
   const outcome = await db.$transaction(async (tx) => {
     const quote = await tx.quote.findFirst({ where: { id: quoteId, shop: actor.shop } });
     if (!quote?.currentVersionId) throw new NotFoundError();
+    // A quote cancelled or expired while waiting keeps its open Approval row; an escalation changes no
+    // status, so without this it would still open the owner step and email the owners.
+    if (quote.status !== "PENDING_APPROVAL") throw new ConflictError("approval.errors.nothingPending");
     const approval = await tx.approval.findFirst({
       where: { versionId: quote.currentVersionId, decision: null },
       orderBy: { createdAt: "desc" },

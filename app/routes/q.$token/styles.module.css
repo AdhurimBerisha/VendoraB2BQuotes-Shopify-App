@@ -67,6 +67,57 @@
   white-space: nowrap;
 }
 
+/* Phones: one card per line (product first, then "Qty: 3" etc.) instead of a table that scrolls sideways. */
+@media (max-width: 40rem) {
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .table tbody tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.25rem 1rem;
+    padding: 0.75rem 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .table tbody td {
+    display: block;
+    border: none;
+    padding: 0;
+  }
+
+  .table tbody td:nth-child(2) {
+    grid-column: 1 / -1;
+    order: -1;
+    font-weight: 600;
+  }
+
+  .table tbody td:empty {
+    display: none;
+  }
+
+  .table tbody td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: normal;
+    color: var(--muted);
+  }
+
+  .table tbody .num {
+    text-align: left !important;
+  }
+
+  .table tfoot tr {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+}
+
 /* M12.3: "Price breaks: 10+ $9.00 · 50+ $8.50" under the product. */
 .breaks {
   display: block;

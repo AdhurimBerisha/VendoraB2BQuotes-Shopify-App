@@ -149,7 +149,8 @@ const optionalDays = z.preprocess(
 // Settings → General. Emails come as one comma-separated field.
 const generalSettingsSchema = z.object({
   quotePrefix: z.string().trim().regex(/^[A-Z0-9-]{1,8}$/, "settings.errors.prefix"),
-  nextQuoteNumber: z.coerce.number().int().min(1).max(99_999_999),
+  // null = left as the page showed it: quotes made since then moved it on, keep that (not "too low").
+  nextQuoteNumber: z.coerce.number().int().min(1).max(99_999_999).nullable(),
   defaultExpiryDays: z.coerce.number().int().min(1).max(365),
   followUpNotViewedDays: optionalDays,
   followUpNotOrderedDays: optionalDays,
@@ -162,7 +163,7 @@ type GeneralSettings = z.infer<typeof generalSettingsSchema>;
 const generalSettingsFromForm = (form: FormData): GeneralSettings =>
   generalSettingsSchema.parse({
     quotePrefix: String(form.get("quotePrefix") ?? "").toUpperCase(),
-    nextQuoteNumber: form.get("nextQuoteNumber"),
+    nextQuoteNumber: form.get("nextQuoteNumber") === form.get("loadedNextQuoteNumber") ? null : form.get("nextQuoteNumber"),
     defaultExpiryDays: form.get("defaultExpiryDays"),
     followUpNotViewedDays: form.get("followUpNotViewedDays"),
     followUpNotOrderedDays: form.get("followUpNotOrderedDays"),
@@ -177,12 +178,15 @@ const generalSettingsFromForm = (form: FormData): GeneralSettings =>
 const saveGeneralSettings = async (actor: StaffActor, settings: GeneralSettings) => {
   requirePermission(actor, "settings.manage");
   await db.$transaction(async (tx) => {
+    // Lock the row: a quote created meanwhile (insertQuote) can't take a number between the check and the save.
+    await tx.$executeRaw`SELECT 1 FROM "Shop" WHERE id = ${actor.shop} FOR UPDATE`;
     const shop = await tx.shop.findUniqueOrThrow({ where: { id: actor.shop } });
+    const { nextQuoteNumber, ...rest } = settings;
     // Lower numbers could repeat one already used (quote numbers are unique per shop).
-    if (settings.nextQuoteNumber < shop.nextQuoteNumber) {
+    if (nextQuoteNumber !== null && nextQuoteNumber < shop.nextQuoteNumber) {
       throw new UserError("settings.errors.numberTooLow", { min: shop.nextQuoteNumber });
     }
-    await tx.shop.update({ where: { id: actor.shop }, data: settings });
+    await tx.shop.update({ where: { id: actor.shop }, data: nextQuoteNumber === null ? rest : settings });
     await audit(tx, actor, null, "settings.general_changed", settings);
   });
   logger.info({ shop: actor.shop }, "general settings saved");

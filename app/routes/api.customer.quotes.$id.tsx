@@ -32,6 +32,10 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       const quoteLabel = await requestQuoteAgain(admin, actor, companyIds, id, body.data.message);
       return cors(Response.json({ ok: true, quoteLabel }));
     }
+    // Each change request emails the rep too (messages have their own limit in postBuyerMessage).
+    if (body.data.action === "changes" && !rateLimit(`changes:${actor.shop}:${actor.customerId}`, 5, 3_600_000)) {
+      return cors(Response.json({ error: "rateLimited" }, { status: 429 }));
+    }
     if (body.data.action === "message") await customerMessage(actor, companyIds, id, body.data.message);
     else if (body.data.action === "po") await customerSetPoNumber(actor, companyIds, id, body.data.poNumber);
     else if (body.data.action === "decline") {

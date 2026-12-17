@@ -88,6 +88,26 @@ test("CHANGED_IN_SHOPIFY → keep Shopify's version: a new DRAFT version with th
     ["gid://shopify/ProductVariant/7", 1],
   ]);
   expect(codes(saved.attention)).toEqual([]);
+  expect(saved.syncStatus).not.toBe("NEEDS_ATTENTION"); // not left as "Sync problem" on the dashboard
+});
+
+test("DRAFT_DELETED → cancel: the quote isn't left as a sync problem; another sync item keeps it", async () => {
+  const actor = staff(SHOP, fakeShopify().admin);
+  const quote = await withAttention({ status: "SENT", draftOrderId: null }, { code: "DRAFT_DELETED" });
+
+  await resolveAttention(actor, quote.id, "DRAFT_DELETED", "cancel");
+
+  const saved = await load(quote.id);
+  expect(saved.status).toBe("CANCELLED");
+  expect(saved.syncStatus).toBe("NONE");
+
+  const other = await withAttention({}, { code: "PRICE_MISMATCH" });
+  await db.quote.update({
+    where: { id: other.id },
+    data: { attention: [{ code: "PRICE_MISMATCH", at: "x" }, { code: "TAG_COLLISION", data: { draftOrderIds: [] }, at: "x" }] },
+  });
+  await resolveAttention(actor, other.id, "PRICE_MISMATCH", "dismiss");
+  expect((await load(other.id)).syncStatus).toBe("NEEDS_ATTENTION");
 });
 
 test("an action that doesn't belong to the code, or an item already gone, is refused", async () => {

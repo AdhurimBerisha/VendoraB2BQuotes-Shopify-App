@@ -1,5 +1,5 @@
 import { logger } from "../lib/logger.server";
-import { Prisma, type QuoteLine } from "@prisma/client";
+import type { QuoteLine } from "@prisma/client";
 import db from "../db.server";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { D, type Money } from "../lib/money";
@@ -7,7 +7,7 @@ import { ShopifyDenied } from "../shopify/client.server";
 import { getUnitCosts, getVariantPrices, type VariantPrice } from "../shopify/products.server";
 import { unauthenticated } from "../shopify.server";
 import type { StaffActor } from "./actor";
-import { withoutItems } from "./attention";
+import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
 import {
@@ -261,7 +261,8 @@ const saveDraftLines = async (
       include: { currentVersion: true },
     });
     if (!quote?.currentVersion) throw new NotFoundError();
-    if (quote.currentVersion.lockedAt) throw new ConflictError("quote.errors.versionLocked");
+    // A draft that was cancelled or expired keeps an unlocked version: closed is read-only too.
+    if (quote.status !== "DRAFT" || quote.currentVersion.lockedAt) throw new ConflictError("quote.errors.versionLocked");
 
     const bumped = await tx.quote.updateMany({
       where: { id: quoteId, shop: actor.shop, lockVersion },
@@ -383,10 +384,10 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
       data: {
         currentVersionId: next.id,
         lockVersion: { increment: 1 },
-        // The new version answers the buyer's change request.
-        attention: withoutItems(quote.attention, ["CHANGES_REQUESTED"]) ?? Prisma.DbNull,
       },
     });
+    // The new version answers the buyer's change request.
+    await clearAttention(tx, actor.shop, quoteId, ["CHANGES_REQUESTED"]);
     await audit(tx, actor, quoteId, "quote.revised", { from: old.versionNumber, to: next.versionNumber });
     return next;
   });

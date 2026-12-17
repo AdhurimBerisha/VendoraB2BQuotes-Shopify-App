@@ -10,7 +10,7 @@ import { getCompanyLocation, searchCompanies } from "../shopify/companies.server
 import { getPaymentTermsTemplates, updateDraftOrder } from "../shopify/draft-orders.server";
 import type { Actor, StaffActor, SystemActor } from "./actor";
 import { parseRules } from "./approval";
-import { attentionItems, withoutItems } from "./attention";
+import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { can, requireCancel, requirePermission } from "./permissions";
 import { QUOTE_STATUSES, type QuoteStatus } from "./quote";
@@ -22,7 +22,9 @@ const TRANSITIONS = {
   reject: ["PENDING_APPROVAL"],
   send: ["APPROVED"],
   revise: ["APPROVED", "SENT", "DECLINED", "EXPIRED"],
-  order: ["APPROVED", "SENT"], // a merchant may complete the draft order in Shopify before sending
+  // The draft order was completed in Shopify: a merchant before sending, or the buyer paying the last sent
+  // version's link while a revision is open (DRAFT / PENDING_APPROVAL), or an imported draft (M3.5).
+  order: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"],
   decline: ["SENT"],
   expire: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"],
   cancel: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT", "DECLINED", "EXPIRED"],
@@ -45,15 +47,19 @@ const transition = async (
   });
   if (count !== 1) throw new ConflictError("quote.errors.invalidTransition", { action });
   // A closed quote has no change request left to answer (it used to stay "needs attention" forever).
-  if (CLOSED_STATUSES.includes(to)) {
-    const quote = await tx.quote.findFirstOrThrow({ where: { id: quoteId, shop }, select: { attention: true } });
-    if (attentionItems(quote.attention).some((item) => item.code === "CHANGES_REQUESTED")) {
-      await tx.quote.updateMany({
-        where: { id: quoteId, shop },
-        data: { attention: withoutItems(quote.attention, ["CHANGES_REQUESTED"]) ?? Prisma.DbNull },
-      });
-    }
-  }
+  if (CLOSED_STATUSES.includes(to)) await clearAttention(tx, shop, quoteId, ["CHANGES_REQUESTED"]);
+};
+
+// Closed without an order: queue the delete of its draft order (if any). Call after transition, in the same
+// transaction: draftOrderId is read under the row lock, so a first sync that just saved one is seen, and
+// a first sync still running sees the closed status and deletes it itself (doUpsert). getBoss() first.
+const queueDraftDelete = async (tx: Prisma.TransactionClient, shop: string, quoteId: string) => {
+  const { draftOrderId } = await tx.quote.findFirstOrThrow({ where: { id: quoteId, shop }, select: { draftOrderId: true } });
+  if (!draftOrderId) return false;
+  // QUEUED so runSync can claim it.
+  await tx.quote.update({ where: { id: quoteId }, data: { syncStatus: "QUEUED", syncError: null } });
+  await enqueue("sync-draft-order", { shop, quoteId, op: "delete" }, { singletonKey: `${quoteId}:delete`, tx });
+  return true;
 };
 
 // Company, contact and currency come from Shopify, never from the client.
@@ -308,19 +314,12 @@ const cancelQuote = async (actor: StaffActor, quoteId: string, reason?: string) 
   const quote = await getQuote(actor.shop, quoteId);
   requireCancel(actor, quote);
   await getBoss(); // start pg-boss outside the transaction (see enqueue)
-  await db.$transaction(async (tx) => {
+  const hadDraftOrder = await db.$transaction(async (tx) => {
     await transition(tx, actor.shop, quoteId, "cancel", "CANCELLED");
     await audit(tx, actor, quoteId, "quote.cancelled", { reason: reason ?? null });
-    if (!quote.draftOrderId) return;
-    // QUEUED so runSync can claim it.
-    await tx.quote.update({ where: { id: quoteId }, data: { syncStatus: "QUEUED", syncError: null } });
-    await enqueue(
-      "sync-draft-order",
-      { shop: actor.shop, quoteId, op: "delete" },
-      { singletonKey: `${quoteId}:delete`, tx },
-    );
+    return queueDraftDelete(tx, actor.shop, quoteId);
   });
-  logger.info({ shop: actor.shop, quoteId, hadDraftOrder: !!quote.draftOrderId }, "quote cancelled");
+  logger.info({ shop: actor.shop, quoteId, hadDraftOrder }, "quote cancelled");
 };
 
 const OPEN: QuoteStatus[] = ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"];
@@ -351,16 +350,13 @@ const expireQuote = async (shop: string, quoteId: string, now = new Date()) => {
   const system: SystemActor = { type: "SYSTEM", shop, reason: "expiry" };
   const quote = await db.quote.findFirst({ where: { id: quoteId, shop } });
   if (!quote?.expiresAt || quote.expiresAt > now || !OPEN.includes(quote.status as QuoteStatus)) return false;
-  if (quote.draftOrderId) await getBoss(); // start pg-boss outside the transaction (see enqueue)
-  await db.$transaction(async (tx) => {
+  await getBoss(); // start pg-boss outside the transaction (see enqueue)
+  const hadDraftOrder = await db.$transaction(async (tx) => {
     await transition(tx, shop, quoteId, "expire", "EXPIRED");
     await audit(tx, system, quoteId, "quote.expired", { expiresAt: quote.expiresAt?.toISOString() ?? null });
-    if (!quote.draftOrderId) return;
-    await tx.quote.update({ where: { id: quoteId }, data: { syncStatus: "QUEUED", syncError: null } });
-    await enqueue("sync-draft-order", { shop, quoteId, op: "delete" }, { singletonKey: `${quoteId}:delete`, tx });
+    return queueDraftDelete(tx, shop, quoteId);
   });
-  // M3.3: email the assigned rep "quote expired".
-  logger.info({ shop, quoteId, hadDraftOrder: !!quote.draftOrderId }, "quote expired");
+  logger.info({ shop, quoteId, hadDraftOrder }, "quote expired");
   return true;
 };
 
@@ -492,6 +488,7 @@ export {
   listFiltersSchema,
   listQuotes,
   locationTerms,
+  queueDraftDelete,
   quoteFields,
   quoteLabel,
   quoteWhere,

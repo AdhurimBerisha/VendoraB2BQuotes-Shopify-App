@@ -1,10 +1,10 @@
 import { logger } from "../lib/logger.server";
-import { Prisma } from "@prisma/client";
 import db from "../db.server";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { quoteTag, removeDraftTags } from "../shopify/draft-orders.server";
 import type { StaffActor } from "./actor";
-import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionItems, withoutItems } from "./attention";
+import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionItems } from "./attention";
+import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
 import { type QuoteStatus, TRANSITIONS, cancelQuote } from "./quote.server";
@@ -13,6 +13,9 @@ import { lineKey } from "./pricing";
 import { type DraftLineInput, reviseQuote, saveDraftLines, toLineInput } from "./version.server";
 
 // Separate from attention.server.ts: sync.server imports that file, and these actions call sync.
+
+// The items that come with syncStatus NEEDS_ATTENTION (sync, webhooks, reconcile).
+const SYNC_CODES: AttentionCode[] = ["SYNC_FAILED", "RETRIES_EXHAUSTED", "TAG_COLLISION", "DRAFT_DELETED", "CHANGED_IN_SHOPIFY", "PRICE_MISMATCH"];
 
 const isRevisable = (status: string) => (TRANSITIONS.revise as readonly string[]).includes(status as QuoteStatus);
 
@@ -97,11 +100,17 @@ const resolveAttention = async (actor: StaffActor, quoteId: string, code: Attent
   }
 
   await db.$transaction(async (tx) => {
-    const fresh = await tx.quote.findUniqueOrThrow({ where: { id: quoteId }, select: { attention: true } });
-    await tx.quote.update({
-      where: { id: quoteId },
-      data: { attention: withoutItems(fresh.attention, [code]) ?? Prisma.DbNull },
+    await clearAttention(tx, actor.shop, quoteId, [code]);
+    // The last sync problem was handled without a new sync (cancel, keep Shopify's version, dismiss):
+    // don't leave the quote marked as a sync problem. A sync action already set QUEUED.
+    const after = await tx.quote.findFirstOrThrow({
+      where: { id: quoteId, shop: actor.shop },
+      select: { attention: true, syncStatus: true, draftOrderId: true },
     });
+    const syncProblemLeft = attentionItems(after.attention).some((item) => SYNC_CODES.includes(item.code));
+    if (after.syncStatus === "NEEDS_ATTENTION" && !syncProblemLeft) {
+      await tx.quote.update({ where: { id: quoteId }, data: { syncStatus: after.draftOrderId ? "SYNCED" : "NONE" } });
+    }
     await audit(tx, actor, quoteId, "attention.resolved", { code, action });
   });
   logger.info({ shop: actor.shop, quoteId, code, action }, "attention resolved");

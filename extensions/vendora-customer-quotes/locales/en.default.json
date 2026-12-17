@@ -10,6 +10,7 @@
   "poNumber": "Your PO number (optional)",
   "savePoNumber": "Save PO number",
   "poSaved": "PO number saved",
+  "savePoFirst": "Save your PO number before you accept, so it's on your order.",
   "downloadPdf": "Download PDF",
   "requestChanges": "Request changes",
   "decline": "Decline",

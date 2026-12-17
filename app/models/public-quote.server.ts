@@ -67,10 +67,12 @@ type ViewSource = "page" | "pdf" | "account";
 // M10.3: at most one "viewed" event per quote per hour (so "Viewed 4×" means something), and the
 // rep's email at most once a day. Whoever opens it acts for the quote's contact.
 const recordView = async (
-  quote: { id: string; shop: string; contactCustomerId: string | null; assignedToUserId: bigint | null },
+  quote: { id: string; shop: string; status: string; contactCustomerId: string | null; assignedToUserId: bigint | null },
   version: number,
   source: ViewSource,
 ) => {
+  // Only a quote waiting for the buyer: reopening an ordered or closed one isn't news for the rep.
+  if (quote.status !== "SENT") return;
   const now = Date.now();
   const last = await db.auditEvent.findFirst({
     where: { shop: quote.shop, quoteId: quote.id, action: "quote.viewed", createdAt: { gte: new Date(now - DAY_MS) } },

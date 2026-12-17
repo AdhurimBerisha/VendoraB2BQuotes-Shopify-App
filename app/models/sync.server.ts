@@ -11,8 +11,7 @@ import { ShopifyDenied, ShopifyThrottled, ShopifyUserErrors } from "../shopify/c
 import { getCompanyLocation, getContact } from "../shopify/companies.server";
 import * as drafts from "../shopify/draft-orders.server";
 import type { Actor, StaffActor, SystemActor } from "./actor";
-import { withoutItems } from "./attention";
-import { raise } from "./attention.server";
+import { clearAttention, raise } from "./attention.server";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
 import { BLOCKING, type LineProblem } from "./pricing";
@@ -26,6 +25,9 @@ const STALE_MS = 2 * 60_000;
 
 // Shopify's invoiceSentAt vs our invoiceRequestedAt come from different clocks.
 const CLOCK_SKEW_MS = 60_000;
+
+// Closed without an order: their draft order is deleted (cancelQuote, expireQuote, customerAction).
+const CLOSED_DRAFT = ["CANCELLED", "EXPIRED", "DECLINED"];
 
 // Thrown when another attempt holds the quote; the job throws so pg-boss retries later.
 class SyncInFlight extends Error {}
@@ -106,8 +108,9 @@ const runSync = async (admin: AdminApiContext, job: SyncJob) => {
   }
 
   try {
-    // An upsert queued before a cancel or expiry may claim the quote first: it deletes too.
-    if (job.op === "delete" || quote.status === "CANCELLED" || quote.status === "EXPIRED") await doDelete(admin, quote);
+    // An upsert queued before a cancel, expiry or decline may claim the quote first, and "Retry" after a
+    // failed delete queues an upsert: on a closed quote both delete, never re-create the draft order.
+    if (job.op === "delete" || CLOSED_DRAFT.includes(quote.status)) await doDelete(admin, quote);
     else await doUpsert(admin, quote, job.send);
   } catch (error) {
     if (error instanceof ShopifyThrottled) {
@@ -199,19 +202,29 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: 
   }, "draft order synced");
 
   await db.$transaction(async (tx) => {
-    await tx.quote.update({
+    const saved = await tx.quote.update({
       where: { id: quote.id },
       data: {
         syncStatus: mismatch ? "NEEDS_ATTENTION" : "SYNCED",
-        // B-18: one error model; a successful sync clears what it resolved.
         syncError: null,
-        attention: withoutItems(quote.attention, ["SYNC_FAILED", "TAG_COLLISION", "DRAFT_DELETED", "CHANGED_IN_SHOPIFY", "PRICE_MISMATCH"]) ?? Prisma.DbNull,
         draftOrderId: result.id,
         syncedVersionId: version.id,
         shopifyUpdatedAt: new Date(result.updatedAt),
       },
     });
+    // B-18: one error model; a successful sync clears what it resolved (from the attention as it is now:
+    // `quote` was read before the Shopify calls).
+    await clearAttention(tx, quote.shop, quote.id, ["SYNC_FAILED", "TAG_COLLISION", "DRAFT_DELETED", "CHANGED_IN_SHOPIFY", "PRICE_MISMATCH"]);
     await audit(tx, actor, quote.id, adopted ? "sync.adopted" : "sync.succeeded", { draftOrderId: result.id });
+    // Closed while this sync ran: the cancel or expiry saw no draft order yet, so delete it now.
+    // The update above waited for the closing transaction's row lock, so `saved` has its status.
+    if (CLOSED_DRAFT.includes(saved.status)) {
+      await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "QUEUED" } });
+      // No singletonKey: the closer's own delete job may still be pending; a second delete is a no-op.
+      await enqueue("sync-draft-order", { shop: quote.shop, quoteId: quote.id, op: "delete" }, { tx });
+      logger.info({ quoteId: quote.id, status: saved.status }, "quote closed during sync, draft order delete queued");
+      return;
+    }
     if (mismatch) {
       // Never invoice a price the approver didn't see.
       await raise(tx, quote.shop, quote.id, {
@@ -335,11 +348,8 @@ ${t("email.viewQuote")}: ${link}`.trim(),
 
 const markSent = async (quoteId: string, job: SendInvoiceJob, invoiceUrl: string | null) => {
   await db.$transaction(async (tx) => {
-    const { attention } = await tx.quote.findUniqueOrThrow({ where: { id: quoteId }, select: { attention: true } });
-    await transition(tx, job.shop, quoteId, "send", "SENT", {
-      attention: withoutItems(attention, ["INVOICE_FAILED"]) ?? Prisma.DbNull,
-      invoiceUrl,
-    });
+    await transition(tx, job.shop, quoteId, "send", "SENT", { invoiceUrl });
+    await clearAttention(tx, job.shop, quoteId, ["INVOICE_FAILED"]);
     await audit(tx, system(job.shop, "send-invoice"), quoteId, "quote.sent", { versionId: job.versionId });
   });
   logger.info({ shop: job.shop, quoteId, versionId: job.versionId }, "quote sent");

@@ -37,7 +37,7 @@ export const loader = withUserErrors(async ({ request, params }: LoaderFunctionA
   return {
     quoteId: quote.id,
     label: quoteLabel(prefix, quote.number),
-    locked: !!quote.currentVersion?.lockedAt,
+    locked: !!quote.currentVersion?.lockedAt || quote.status !== "DRAFT",
     imp: imp && { id: imp.id, status: imp.status, fileName: imp.fileName, rowCount: imp.rowCount, error: imp.error },
     report,
     reportCsv: report ? reportToCsv(report) : null,

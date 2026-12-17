@@ -190,10 +190,14 @@ const MessagesModal = (props: { id: string; quote: CustomerQuote; onSend: (messa
 };
 
 // M9.3: the buyer's PO number, saved before they accept (it goes on the Shopify order).
-const PoNumberField = (props: { quoteId: string; poNumber: string | null; onSaved: () => void }) => {
+// onDirty: true while the field differs from the saved number (Accept waits for a save then).
+const PoNumberField = (props: { quoteId: string; poNumber: string | null; onSaved: () => void; onDirty: (dirty: boolean) => void }) => {
   const { translate: t } = shopify.i18n;
   const [value, setValue] = useState(props.poNumber ?? "");
   const [saving, setSaving] = useState(false);
+  const dirty = value.trim() !== (props.poNumber ?? "");
+  const { onDirty } = props;
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
   const save = async () => {
     setSaving(true);
     try {
@@ -214,7 +218,7 @@ const PoNumberField = (props: { quoteId: string; poNumber: string | null; onSave
         maxLength={100}
         onInput={(event: Event) => setValue((event.currentTarget as HTMLInputElement).value)}
       ></s-text-field>
-      <s-button variant="secondary" loading={saving} disabled={value.trim() === (props.poNumber ?? "")} onClick={save}>
+      <s-button variant="secondary" loading={saving} disabled={!dirty} onClick={save}>
         {t("savePoNumber")}
       </s-button>
     </s-stack>
@@ -237,6 +241,7 @@ const QuoteCard = (props: {
   const sent = quote.status === "SENT";
   const past = PAST.includes(quote.status);
   const requested = quote.status === "REQUESTED";
+  const [poDirty, setPoDirty] = useState(false);
   return (
     <s-section heading={quote.label}>
       <s-stack direction="block" gap="base">
@@ -261,10 +266,11 @@ const QuoteCard = (props: {
               : t("paymentTerms", { terms: quote.paymentTerms.name })}
           </s-text>
         )}
-        {sent && <PoNumberField quoteId={quote.id} poNumber={quote.poNumber} onSaved={props.onSaved} />}
+        {sent && <PoNumberField quoteId={quote.id} poNumber={quote.poNumber} onSaved={props.onSaved} onDirty={setPoDirty} />}
+        {sent && poDirty && quote.invoiceUrl && <s-text color="subdued">{t("savePoFirst")}</s-text>}
         <s-button-group>
           {sent && quote.invoiceUrl && (
-            <s-button slot="primary-action" variant="primary" href={quote.invoiceUrl}>
+            <s-button slot="primary-action" variant="primary" href={quote.invoiceUrl} disabled={poDirty}>
               {t("accept")}
             </s-button>
           )}
@@ -357,8 +363,10 @@ const QuotesPage = () => {
     setLoadingMore(null);
   };
 
+  // Once on open; load reads no state, so it can't go stale.
   useEffect(() => {
     load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const act = async (id: string, action: QuoteAction, message: string, reason?: DeclineReason) => {
@@ -367,7 +375,7 @@ const QuotesPage = () => {
       shopify.toast.show(t(action === "decline" ? "declined" : "changesSent"));
     } catch (error) {
       console.error("Vendora quote action failed", error);
-      shopify.toast.show(t("actionError"));
+      shopify.toast.show(t(String(error).includes("429") ? "againLimited" : "actionError"));
     }
     await load();
   };

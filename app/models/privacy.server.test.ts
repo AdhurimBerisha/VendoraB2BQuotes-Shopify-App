@@ -102,6 +102,40 @@ test("customers/redact anonymises that customer's history entries", async () => 
   );
 });
 
+test("customers/redact removes what the buyer wrote from history and the change-request item", async () => {
+  const quote = await newQuote(SHOP_A, CUSTOMER_2); // a colleague's quote: matched through the history
+  await db.quote.update({
+    where: { id: quote.id },
+    data: { attention: [{ code: "CHANGES_REQUESTED", message: "Call me on 555-0100", at: "2026-12-01T00:00:00.000Z" }] },
+  });
+  const changes = await db.auditEvent.create({
+    data: { shop: SHOP_A, quoteId: quote.id, actorType: "CUSTOMER", actorId: CUSTOMER_1, action: "quote.changes_requested", data: { message: "Call me on 555-0100" } },
+  });
+  const decline = await db.auditEvent.create({
+    data: { shop: SHOP_A, quoteId: quote.id, actorType: "CUSTOMER", actorId: CUSTOMER_1, action: "quote.declined", data: { reason: "PRICE", message: "Too dear, Ana" } },
+  });
+
+  await redactCustomer(SHOP_A, 1);
+
+  expect((await db.auditEvent.findUniqueOrThrow({ where: { id: changes.id } })).data).toEqual({});
+  expect(await db.auditEvent.findUniqueOrThrow({ where: { id: decline.id } })).toMatchObject({ actorId: "redacted", data: { reason: "PRICE" } });
+  expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).attention).toEqual([
+    { code: "CHANGES_REQUESTED", at: "2026-12-01T00:00:00.000Z" },
+  ]);
+});
+
+test("customers/data_request includes a decline message on a quote they aren't the contact of", async () => {
+  const quote = await newQuote(SHOP_B, CUSTOMER_2);
+  await db.auditEvent.create({
+    data: { shop: SHOP_B, quoteId: quote.id, actorType: "CUSTOMER", actorId: "gid://shopify/Customer/3", action: "quote.declined", data: { reason: "OTHER", message: "Went elsewhere" } },
+  });
+
+  await collectCustomerData(SHOP_B, 3);
+
+  const request = await db.privacyRequest.findFirstOrThrow({ where: { shop: SHOP_B, customerGid: "gid://shopify/Customer/3" } });
+  expect(request.result).toMatchObject([{ id: quote.id, messages: [{ body: "Went elsewhere" }] }]);
+});
+
 test("customers/data_request collects the customer's quotes", async () => {
   await newQuote(SHOP_B, CUSTOMER_1);
   await newQuote(SHOP_B, CUSTOMER_1);

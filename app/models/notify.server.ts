@@ -26,7 +26,7 @@ const notify = async (
   shop: string,
   type: EmailType,
   audience: Audience,
-  params: { quoteId: string } & Pick<EmailParams, "actor" | "comment" | "reasons" | "date" | "declineReason">,
+  params: { quoteId: string } & Pick<EmailParams, "actor" | "comment" | "reasons" | "date" | "declineReason" | "count" | "product">,
 ) => {
   if (audience.kind === "user" && audience.userId === null) return;
   const { quoteId, ...rest } = params;
@@ -59,7 +59,8 @@ const notify = async (
     ...rest,
     quoteLabel: `${shopRow.quotePrefix}${quote.number}`,
     shopName: shopRow.name ?? shop,
-    url: adminUrl(shop, `/app/quotes/${quoteId}`),
+    // productInactive is about several quotes: the dashboard lists every quote that needs attention.
+    url: adminUrl(shop, type === "productInactive" ? "/app" : `/app/quotes/${quoteId}`),
   };
   const unique = [...new Map(recipients.map((recipient) => [recipient.to.toLowerCase(), recipient])).values()];
   for (const { to, locale } of unique) {

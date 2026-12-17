@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import db from "../db.server";
+import { enqueue } from "../jobs/queue.server";
 import { UserError } from "../lib/errors";
 import { D } from "../lib/money";
 import { fakeShopify } from "../test/fake-shopify";
@@ -8,7 +9,12 @@ import { staff, testQuote, testShop } from "../test/factories";
 import type { AttentionItem } from "./attention";
 import { redactShop } from "./privacy.server";
 import { sendQuote } from "./sync.server";
+import { reviseQuote } from "./version.server";
 import { processWebhook } from "./webhooks.server";
+
+vi.mock("../jobs/queue.server", () => ({ enqueue: vi.fn(async () => "job-id"), getBoss: vi.fn(async () => ({})) }));
+const emails = () =>
+  vi.mocked(enqueue).mock.calls.filter(([queue]) => queue === "send-email").map(([, job]) => job as { type: string; params: Record<string, unknown> });
 
 let SHOP: string;
 let nextDraft = 5000;
@@ -66,6 +72,24 @@ test("an APPROVED quote whose draft order is completed in Shopify is ORDERED too
   await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, draftPayload(draftNumber, { status: "completed", order_id: 78 }));
 
   expect((await load(quote.id)).status).toBe("ORDERED");
+});
+
+test("the buyer pays the sent link while a revision waits (DRAFT or PENDING_APPROVAL): ORDERED", async () => {
+  for (const status of ["DRAFT", "PENDING_APPROVAL"]) {
+    const { quote, draftNumber } = await sentQuote();
+    const revision = await reviseQuote(staff(SHOP, fakeShopify().admin), quote.id);
+    await db.quote.update({ where: { id: quote.id }, data: { status } });
+
+    await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, draftPayload(draftNumber, { status: "completed", order_id: 80 }));
+
+    const saved = await load(quote.id);
+    expect(saved.status).toBe("ORDERED");
+    expect(saved.orderId).toBe("gid://shopify/Order/80");
+    expect(codes(saved.attention)).toEqual([]);
+    // What was paid is the sent version: it is current again (reports count its total); v2 stays in history.
+    expect(saved.currentVersionId).toBe(quote.currentVersionId);
+    expect(revision.id).not.toBe(quote.currentVersionId);
+  }
 });
 
 test("order on a cancelled quote: keeps the order id, raises ORDER_ON_CLOSED_QUOTE", async () => {
@@ -206,6 +230,34 @@ test("products/update to archived → PRODUCT_NOT_ACTIVE; an active update chang
 
   const [line] = await db.quoteLine.findMany({ where: { versionId: quote.currentVersionId! } });
   expect(line.problems).toEqual(["PRODUCT_NOT_ACTIVE"]);
+  expect(codes((await load(quote.id)).attention)).toEqual(["PRODUCT_NOT_ACTIVE"]);
+
+  // Active again (set to draft by mistake): the flag and the attention item go away.
+  await processWebhook("PRODUCTS_UPDATE", SHOP, { id: 1, status: "active" });
+  const [after] = await db.quoteLine.findMany({ where: { versionId: quote.currentVersionId! } });
+  expect(after.problems).toBeNull();
+  expect((await load(quote.id)).attention).toBeNull();
+});
+
+test("a product leaving several open quotes sends managers one email; leaving one quote, that quote's email", async () => {
+  await db.staffMember.create({ data: { shop: SHOP, shopifyUserId: 9001n, displayName: "Manager", role: "MANAGER", email: "manager@shop.test" } });
+  const onProduct = async (productId: string) => {
+    const quote = await testQuote(SHOP, { overrides: { status: "DRAFT" } });
+    await db.quoteLine.updateMany({ where: { versionId: quote.currentVersionId! }, data: { productId } });
+    return quote;
+  };
+  const [a, b] = [await onProduct("gid://shopify/Product/77"), await onProduct("gid://shopify/Product/77")];
+  vi.mocked(enqueue).mockClear();
+
+  await processWebhook("PRODUCTS_UPDATE", SHOP, { id: 77, status: "draft" });
+  expect(codes((await load(a.id)).attention)).toEqual(["PRODUCT_NOT_ACTIVE"]);
+  expect(codes((await load(b.id)).attention)).toEqual(["PRODUCT_NOT_ACTIVE"]);
+  expect(emails()).toEqual([expect.objectContaining({ type: "productInactive", params: expect.objectContaining({ count: 2 }) })]);
+
+  await onProduct("gid://shopify/Product/78");
+  vi.mocked(enqueue).mockClear();
+  await processWebhook("PRODUCTS_DELETE", SHOP, { id: 78 });
+  expect(emails()).toEqual([expect.objectContaining({ type: "needsAttention" })]);
 });
 
 // M3.5: company draft orders made outside Vendora.

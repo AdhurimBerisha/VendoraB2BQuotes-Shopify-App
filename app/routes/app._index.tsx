@@ -57,7 +57,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       orderBy: { expiresAt: "asc" },
       take: 10,
     }),
-    db.quote.count({ where: { ...where, status: "ORDERED", updatedAt: { gte: monthStart } } }),
+    // The order event, not updatedAt: a later edit (rep, attention) would move an old order into this month.
+    db.auditEvent.count({ where: { ...where, action: "quote.ordered", createdAt: { gte: monthStart } } }),
     db.auditEvent.count({ where: { ...where, action: "quote.sent", createdAt: { gte: monthStart } } }),
   ]);
   const count = (status: string) => byStatus.find((row) => row.status === status)?._count ?? 0;

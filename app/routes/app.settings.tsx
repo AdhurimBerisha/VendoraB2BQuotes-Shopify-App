@@ -11,7 +11,6 @@ import { parseForm } from "../lib/validation";
 import { getActor } from "../models/actor.server";
 import { type ApprovalRules, parseRules, rulesFromForm } from "../models/approval";
 import { saveApprovalRules } from "../models/approval.server";
-import { EMAIL_TYPES } from "../emails/templates";
 import { ROLES, can } from "../models/permissions";
 import { brandingFromForm, generalSettingsFromForm, getShop, saveBranding, saveGeneralSettings } from "../models/shop.server";
 import {
@@ -77,8 +76,8 @@ const saveMemberSchema = z.object({
   intent: z.literal("saveMember"),
   staffId: z.string().min(1),
   role: z.enum(["OWNER", "MANAGER", "REP", "VIEWER"]),
-  // M11.1: empty = the shop's discount limit
-  maxDiscountPct: z.preprocess((value) => (value === "" ? null : value), z.coerce.number().nullable()),
+  // M11.1: empty = the shop's discount limit. Range checked here too, so a bad limit doesn't leave the role saved alone.
+  maxDiscountPct: z.preprocess((value) => (value === "" ? null : value), z.coerce.number().min(0).max(100).nullable()),
 });
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -87,7 +86,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   return runAction(async () => {
     const intent = form.get("intent");
     if (intent === "saveNotifications") {
-      await saveNotificationPrefs(actor, notificationPrefsFromForm(form));
+      await saveNotificationPrefs(actor, notificationPrefsFromForm(form, actor.role));
       return null;
     }
     if (intent === "saveGeneral") {
@@ -140,7 +139,7 @@ function NotificationsSection({
               ? t("settings.notifications.help", { email: notifications.email })
               : t("settings.notifications.noEmail")}
           </s-paragraph>
-          {EMAIL_TYPES.map((type) => (
+          {notifications.types.map((type) => (
             <s-switch
               key={type}
               label={t(`settings.notifications.types.${type}`)}
@@ -227,6 +226,7 @@ function GeneralSection({ general }: { general: ManageData["general"] }) {
     <s-section heading={t("settings.general.title")}>
       <fetcher.Form method="post">
         <input type="hidden" name="intent" value="saveGeneral" />
+        <input type="hidden" name="loadedNextQuoteNumber" value={String(general.nextQuoteNumber)} />
         <s-stack direction="block" gap="base">
           <s-grid gridTemplateColumns="1fr 1fr" gap="base">
             <s-text-field

@@ -7,7 +7,7 @@ import { staff, testShop } from "../test/factories";
 import { decide, saveApprovalRules, submitQuote } from "./approval.server";
 import { DEFAULT_RULES } from "./approval";
 import { redactShop } from "./privacy.server";
-import { createQuote, getQuote } from "./quote.server";
+import { cancelQuote, createQuote, getQuote } from "./quote.server";
 import { diffVersions, duplicateQuote, reviseQuote, saveDraftLines } from "./version.server";
 
 const VARIANT = "gid://shopify/ProductVariant/1";
@@ -130,6 +130,16 @@ test("a locked version can't be edited", async () => {
   ).rejects.toMatchObject({ key: "quote.errors.versionLocked" });
 });
 
+test("a cancelled draft can't be edited (its version was never locked)", async () => {
+  const id = await draftQuote();
+  await cancelQuote(rep(), id);
+  const { lockVersion } = await getQuote(SHOP, id);
+
+  await expect(
+    saveDraftLines(rep(), id, lockVersion, [{ variantId: VARIANT, quantity: 1 }], null),
+  ).rejects.toMatchObject({ key: "quote.errors.versionLocked" });
+});
+
 test("the requester can't approve their own quote", async () => {
   const id = await draftQuote("30");
   await submitQuote(manager(), id);
@@ -201,6 +211,14 @@ describe("approval chains", () => {
       "quote.escalated",
       "quote.approved",
     ]);
+  });
+
+  test("a quote cancelled while pending can't be approved (no owner step opens)", async () => {
+    const id = await draftQuote("30");
+    await submitQuote(rep(), id);
+    await cancelQuote(manager(), id);
+    await expect(decide(manager(), id, "APPROVED")).rejects.toMatchObject({ key: "approval.errors.nothingPending" });
+    expect(await db.approval.count({ where: { versionId: (await getQuote(SHOP, id)).currentVersionId!, level: 2 } })).toBe(0);
   });
 
   test("the owner who approved level 1 can't also sign off", async () => {

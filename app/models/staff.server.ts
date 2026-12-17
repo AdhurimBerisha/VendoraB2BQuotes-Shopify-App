@@ -78,31 +78,42 @@ const setDiscountLimit = async (actor: StaffActor, staffId: string, maxDiscountP
 };
 
 // Settings → Notifications: each staff member sets only their own. Missing = on.
-type NotificationPrefs = Record<EmailType, boolean>;
+type NotificationPrefs = Partial<Record<EmailType, boolean>>;
+
+// notify.server sends these to managers and owners only: a rep or viewer has nothing to turn off.
+const MANAGER_EMAIL_TYPES: readonly EmailType[] = ["approvalNeeded", "needsAttention", "quoteRequested", "productInactive"];
+const emailTypesFor = (role: Role) =>
+  role === "OWNER" || role === "MANAGER" ? [...EMAIL_TYPES] : EMAIL_TYPES.filter((type) => !MANAGER_EMAIL_TYPES.includes(type));
+
+const findOwnPrefs = (actor: StaffActor) =>
+  actor.userId === null
+    ? null
+    : db.staffMember.findUnique({
+        where: { shop_shopifyUserId: { shop: actor.shop, shopifyUserId: actor.userId } },
+        select: { email: true, notificationPrefs: true },
+      });
 
 const getNotificationPrefs = async (actor: StaffActor) => {
-  const member =
-    actor.userId === null
-      ? null
-      : await db.staffMember.findUnique({
-          where: { shop_shopifyUserId: { shop: actor.shop, shopifyUserId: actor.userId } },
-          select: { email: true, notificationPrefs: true },
-        });
+  const member = await findOwnPrefs(actor);
   const saved = (member?.notificationPrefs ?? {}) as Record<string, unknown>;
-  const prefs = Object.fromEntries(EMAIL_TYPES.map((type) => [type, saved[type] !== false])) as NotificationPrefs;
-  return { email: member?.email ?? null, prefs };
+  const types = emailTypesFor(actor.role);
+  const prefs = Object.fromEntries(types.map((type) => [type, saved[type] !== false])) as NotificationPrefs;
+  return { email: member?.email ?? null, types, prefs };
 };
 
-const notificationPrefsFromForm = (form: FormData): NotificationPrefs =>
-  Object.fromEntries(EMAIL_TYPES.map((type) => [type, form.get(type) === "on"])) as NotificationPrefs;
+// Only the switches this member saw: the others keep their saved value (a manager's choices survive a demotion and back).
+const notificationPrefsFromForm = (form: FormData, role: Role): NotificationPrefs =>
+  Object.fromEntries(emailTypesFor(role).map((type) => [type, form.get(type) === "on"]));
 
 const saveNotificationPrefs = async (actor: StaffActor, prefs: NotificationPrefs) => {
   if (actor.userId === null) throw new ForbiddenError();
+  const member = await findOwnPrefs(actor);
+  const saved = (member?.notificationPrefs ?? {}) as Record<string, unknown>;
   await db.staffMember.update({
     where: { shop_shopifyUserId: { shop: actor.shop, shopifyUserId: actor.userId } },
-    data: { notificationPrefs: prefs },
+    data: { notificationPrefs: { ...saved, ...prefs } },
   });
-  logger.info({ shop: actor.shop, off: EMAIL_TYPES.filter((type) => !prefs[type]) }, "notification prefs saved");
+  logger.info({ shop: actor.shop, off: EMAIL_TYPES.filter((type) => prefs[type] === false) }, "notification prefs saved");
 };
 
 // M10.6: quote list views a staff member saved (name + the list's filter query, from viewQuery).
