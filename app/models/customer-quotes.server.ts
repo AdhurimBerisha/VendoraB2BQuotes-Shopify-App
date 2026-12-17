@@ -2,7 +2,7 @@ import { logger } from "../lib/logger.server";
 import db from "../db.server";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { quoteLink } from "../lib/signed-token.server";
-import { enqueue, getBoss } from "../jobs/queue.server";
+import { getBoss } from "../jobs/queue.server";
 import { companyIdsForCustomer } from "../shopify/companies.server";
 import { authenticate, unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
@@ -12,7 +12,7 @@ import { audit } from "./audit.server";
 import { addMessage, postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
 import { recordView } from "./public-quote.server";
-import { savePoNumber, transition } from "./quote.server";
+import { queueDraftDelete, savePoNumber, transition } from "./quote.server";
 
 // Buyers in the customer account "Quotes" page (M3.4). Drafts and internal states stay hidden.
 // M10.8: the page shows open (SENT) and past quotes in two sections, a page of 20 at a time.
@@ -171,11 +171,7 @@ const customerAction = async (
     if (action === "decline") {
       await transition(tx, shop, quote.id, "decline", "DECLINED", { declineReason: reason });
       await audit(tx, actor, quote.id, "quote.declined", { reason, message: text });
-      if (quote.draftOrderId) {
-        // QUEUED so runSync can claim it.
-        await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "QUEUED", syncError: null } });
-        await enqueue("sync-draft-order", { shop, quoteId: quote.id, op: "delete" }, { singletonKey: `${quote.id}:delete`, tx });
-      }
+      await queueDraftDelete(tx, shop, quote.id);
     } else {
       await raise(tx, shop, quote.id, { code: "CHANGES_REQUESTED", message: text });
       await addMessage(tx, actor, quote.id, text, false); // M12.5: the first message of the thread

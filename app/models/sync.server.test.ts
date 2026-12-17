@@ -285,6 +285,30 @@ test("cancel: the delete job removes the draft order", async () => {
   expect(saved.syncStatus).toBe("NONE");
 });
 
+test("cancelled while the first sync creates the draft order: the sync queues its delete", async () => {
+  const shopify = fakeShopify();
+  const quote = await queuedQuote();
+  const graphql = shopify.admin.graphql;
+  shopify.admin.graphql = (async (query: string, options?: Parameters<typeof graphql>[1]) => {
+    const response = await graphql(query, options);
+    // The cancel lands after Shopify created the draft order, before the sync saved its id.
+    if (query.includes("VendoraDraftOrderCreate")) await cancelQuote(staff(SHOP, shopify.admin), quote.id);
+    return response;
+  }) as typeof graphql;
+
+  await runSync(shopify.admin, upsert(quote.id));
+
+  const saved = await load(quote.id);
+  expect(saved.status).toBe("CANCELLED");
+  expect(saved.draftOrderId).toBe(shopify.drafts[0].id);
+  expect(saved.syncStatus).toBe("QUEUED");
+  expect(enqueueMock.mock.calls.map(([name, data]) => [name, data])).toEqual([
+    ["sync-draft-order", { shop: SHOP, quoteId: quote.id, op: "delete" }],
+  ]);
+  await runSync(shopify.admin, { shop: SHOP, quoteId: quote.id, op: "delete" });
+  expect(shopify.drafts).toHaveLength(0);
+});
+
 test("an upsert that claims a cancelled quote deletes instead", async () => {
   const shopify = fakeShopify();
   const quote = await queuedQuote();

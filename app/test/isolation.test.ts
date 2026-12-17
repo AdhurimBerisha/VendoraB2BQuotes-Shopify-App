@@ -113,6 +113,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "quote.expireQuote": HERE,
   "quote.getQuote": HERE,
   "quote.insertQuote": NA("internal; creates"),
+  "quote.queueDraftDelete": NA("internal; called after transition, which already matched id and shop"),
   "quote.quoteFields": NA("reads Shopify with the shop's own admin client"),
   "quote.listQuotes": HERE,
   "quote.locationTerms": NA("pure"),

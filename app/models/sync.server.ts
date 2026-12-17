@@ -203,7 +203,7 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: 
   }, "draft order synced");
 
   await db.$transaction(async (tx) => {
-    await tx.quote.update({
+    const saved = await tx.quote.update({
       where: { id: quote.id },
       data: {
         syncStatus: mismatch ? "NEEDS_ATTENTION" : "SYNCED",
@@ -216,6 +216,15 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: 
       },
     });
     await audit(tx, actor, quote.id, adopted ? "sync.adopted" : "sync.succeeded", { draftOrderId: result.id });
+    // Closed while this sync ran: the cancel or expiry saw no draft order yet, so delete it now.
+    // The update above waited for the closing transaction's row lock, so `saved` has its status.
+    if (CLOSED_DRAFT.includes(saved.status)) {
+      await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "QUEUED" } });
+      // No singletonKey: the closer's own delete job may still be pending; a second delete is a no-op.
+      await enqueue("sync-draft-order", { shop: quote.shop, quoteId: quote.id, op: "delete" }, { tx });
+      logger.info({ quoteId: quote.id, status: saved.status }, "quote closed during sync, draft order delete queued");
+      return;
+    }
     if (mismatch) {
       // Never invoice a price the approver didn't see.
       await raise(tx, quote.shop, quote.id, {
