@@ -1,7 +1,15 @@
 import { logger } from "../lib/logger.server";
-import type { Prisma } from "@prisma/client";
-import { type AttentionItem, attentionItems, withItem } from "./attention";
+import { Prisma } from "@prisma/client";
+import { type AttentionCode, type AttentionItem, attentionItems, withItem, withoutItems } from "./attention";
 import { notify } from "./notify.server";
+
+// Quote.attention is read, changed and written back: lock the row first, so two writers at once
+// (a webhook, a sync, the nightly check, a person) never drop each other's items.
+const lockedAttention = async (tx: Prisma.TransactionClient, shop: string, quoteId: string) => {
+  await tx.$executeRaw`SELECT 1 FROM "Quote" WHERE id = ${quoteId} AND shop = ${shop} FOR UPDATE`;
+  const quote = await tx.quote.findFirstOrThrow({ where: { id: quoteId, shop }, select: { attention: true } });
+  return quote.attention;
+};
 
 // Adds an attention item. When a quote first needs attention, managers get one email;
 // more items on the same quote don't send more until it is clear again.
@@ -11,12 +19,19 @@ const raise = async (
   quoteId: string,
   item: Omit<AttentionItem, "at">,
 ) => {
-  const quote = await tx.quote.findFirstOrThrow({ where: { id: quoteId, shop }, select: { attention: true } });
-  await tx.quote.update({ where: { id: quoteId }, data: { attention: withItem(quote.attention, item) } });
-  if (attentionItems(quote.attention).length === 0) {
+  const attention = await lockedAttention(tx, shop, quoteId);
+  await tx.quote.update({ where: { id: quoteId }, data: { attention: withItem(attention, item) } });
+  if (attentionItems(attention).length === 0) {
     await notify(tx, shop, "needsAttention", { kind: "managers" }, { quoteId });
   }
   logger.info({ shop, quoteId, code: item.code }, "attention raised");
 };
 
-export { raise };
+// Removes the items with these codes (resolved), keeping whatever else is on the quote now.
+const clearAttention = async (tx: Prisma.TransactionClient, shop: string, quoteId: string, codes: AttentionCode[]) => {
+  const attention = await lockedAttention(tx, shop, quoteId);
+  if (!attentionItems(attention).some((item) => codes.includes(item.code))) return;
+  await tx.quote.update({ where: { id: quoteId }, data: { attention: withoutItems(attention, codes) ?? Prisma.DbNull } });
+};
+
+export { clearAttention, raise };

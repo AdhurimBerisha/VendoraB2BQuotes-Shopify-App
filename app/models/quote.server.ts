@@ -10,7 +10,7 @@ import { getCompanyLocation, searchCompanies } from "../shopify/companies.server
 import { getPaymentTermsTemplates, updateDraftOrder } from "../shopify/draft-orders.server";
 import type { Actor, StaffActor, SystemActor } from "./actor";
 import { parseRules } from "./approval";
-import { attentionItems, withoutItems } from "./attention";
+import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { can, requireCancel, requirePermission } from "./permissions";
 import { QUOTE_STATUSES, type QuoteStatus } from "./quote";
@@ -22,7 +22,9 @@ const TRANSITIONS = {
   reject: ["PENDING_APPROVAL"],
   send: ["APPROVED"],
   revise: ["APPROVED", "SENT", "DECLINED", "EXPIRED"],
-  order: ["APPROVED", "SENT"], // a merchant may complete the draft order in Shopify before sending
+  // The draft order was completed in Shopify: a merchant before sending, or the buyer paying the last sent
+  // version's link while a revision is open (DRAFT / PENDING_APPROVAL), or an imported draft (M3.5).
+  order: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"],
   decline: ["SENT"],
   expire: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"],
   cancel: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT", "DECLINED", "EXPIRED"],
@@ -45,15 +47,7 @@ const transition = async (
   });
   if (count !== 1) throw new ConflictError("quote.errors.invalidTransition", { action });
   // A closed quote has no change request left to answer (it used to stay "needs attention" forever).
-  if (CLOSED_STATUSES.includes(to)) {
-    const quote = await tx.quote.findFirstOrThrow({ where: { id: quoteId, shop }, select: { attention: true } });
-    if (attentionItems(quote.attention).some((item) => item.code === "CHANGES_REQUESTED")) {
-      await tx.quote.updateMany({
-        where: { id: quoteId, shop },
-        data: { attention: withoutItems(quote.attention, ["CHANGES_REQUESTED"]) ?? Prisma.DbNull },
-      });
-    }
-  }
+  if (CLOSED_STATUSES.includes(to)) await clearAttention(tx, shop, quoteId, ["CHANGES_REQUESTED"]);
 };
 
 // Closed without an order: queue the delete of its draft order (if any). Call after transition, in the same

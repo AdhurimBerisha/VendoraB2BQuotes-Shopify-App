@@ -53,7 +53,8 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "approval.submitQuote": HERE,
   "attention-actions.parseLinesKey": NA("pure"),
   "attention-actions.resolveAttention": HERE,
-  "attention.raise": NA("internal; findFirstOrThrow by id + shop"),
+  "attention.clearAttention": NA("internal; row lock and findFirstOrThrow by id + shop"),
+  "attention.raise": NA("internal; row lock and findFirstOrThrow by id + shop"),
   "audit.audit": NA("writes the actor's shop"),
   "audit.quoteHistory": HERE,
   "customer-quotes.authenticateCustomer": NA("shop from the verified session token"),
@@ -170,6 +171,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "webhook-events.forgetWebhook": NA("keyed by Shopify's webhook id"),
   "webhook-events.markWebhookProcessed": NA("keyed by Shopify's webhook id"),
   "webhook-events.recordWebhookOnce": NA("keyed by Shopify's webhook id"),
+  "webhooks.markOrdered": NA("internal; takes a quote its caller found by draft order id + shop"),
   "webhooks.processWebhook": HERE,
 };
 

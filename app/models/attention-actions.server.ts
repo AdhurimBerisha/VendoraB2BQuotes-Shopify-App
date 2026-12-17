@@ -1,10 +1,10 @@
 import { logger } from "../lib/logger.server";
-import { Prisma } from "@prisma/client";
 import db from "../db.server";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { quoteTag, removeDraftTags } from "../shopify/draft-orders.server";
 import type { StaffActor } from "./actor";
-import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionItems, withoutItems } from "./attention";
+import { ATTENTION_ACTIONS, type AttentionAction, type AttentionCode, attentionItems } from "./attention";
+import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
 import { type QuoteStatus, TRANSITIONS, cancelQuote } from "./quote.server";
@@ -97,11 +97,7 @@ const resolveAttention = async (actor: StaffActor, quoteId: string, code: Attent
   }
 
   await db.$transaction(async (tx) => {
-    const fresh = await tx.quote.findUniqueOrThrow({ where: { id: quoteId }, select: { attention: true } });
-    await tx.quote.update({
-      where: { id: quoteId },
-      data: { attention: withoutItems(fresh.attention, [code]) ?? Prisma.DbNull },
-    });
+    await clearAttention(tx, actor.shop, quoteId, [code]);
     await audit(tx, actor, quoteId, "attention.resolved", { code, action });
   });
   logger.info({ shop: actor.shop, quoteId, code, action }, "attention resolved");

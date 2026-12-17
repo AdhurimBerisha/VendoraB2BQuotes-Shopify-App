@@ -1,10 +1,9 @@
 import { logger } from "../lib/logger.server";
-import { Prisma } from "@prisma/client";
 import db from "../db.server";
 import { NotFoundError, UserError } from "../lib/errors";
 import { QUEUES, type QueueName, getBoss } from "../jobs/queue.server";
 import type { StaffActor } from "./actor";
-import { withoutItems } from "./attention";
+import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
 
@@ -66,10 +65,12 @@ const retryFailedJob = async (actor: StaffActor, queue: string, jobId: string) =
 
   // A sync gave up with the quote in Needs attention; it must be claimable again.
   if (queue === "sync-draft-order" && quoteId) {
-    const quote = await db.quote.findFirst({ where: { id: quoteId, shop: actor.shop }, select: { attention: true } });
-    await db.quote.updateMany({
-      where: { id: quoteId, shop: actor.shop, syncStatus: { in: ["FAILED", "NEEDS_ATTENTION"] } },
-      data: { syncStatus: "QUEUED", syncError: null, attention: withoutItems(quote?.attention, ["RETRIES_EXHAUSTED"]) ?? Prisma.DbNull },
+    await db.$transaction(async (tx) => {
+      const { count } = await tx.quote.updateMany({
+        where: { id: quoteId, shop: actor.shop, syncStatus: { in: ["FAILED", "NEEDS_ATTENTION"] } },
+        data: { syncStatus: "QUEUED", syncError: null },
+      });
+      if (count === 1) await clearAttention(tx, actor.shop, quoteId, ["RETRIES_EXHAUSTED"]);
     });
   }
   const moved = await boss.redrive(dead, { ids: [jobId], data: { shop: actor.shop }, destination: queue });

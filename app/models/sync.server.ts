@@ -11,8 +11,7 @@ import { ShopifyDenied, ShopifyThrottled, ShopifyUserErrors } from "../shopify/c
 import { getCompanyLocation, getContact } from "../shopify/companies.server";
 import * as drafts from "../shopify/draft-orders.server";
 import type { Actor, StaffActor, SystemActor } from "./actor";
-import { withoutItems } from "./attention";
-import { raise } from "./attention.server";
+import { clearAttention, raise } from "./attention.server";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
 import { BLOCKING, type LineProblem } from "./pricing";
@@ -207,14 +206,15 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: 
       where: { id: quote.id },
       data: {
         syncStatus: mismatch ? "NEEDS_ATTENTION" : "SYNCED",
-        // B-18: one error model; a successful sync clears what it resolved.
         syncError: null,
-        attention: withoutItems(quote.attention, ["SYNC_FAILED", "TAG_COLLISION", "DRAFT_DELETED", "CHANGED_IN_SHOPIFY", "PRICE_MISMATCH"]) ?? Prisma.DbNull,
         draftOrderId: result.id,
         syncedVersionId: version.id,
         shopifyUpdatedAt: new Date(result.updatedAt),
       },
     });
+    // B-18: one error model; a successful sync clears what it resolved (from the attention as it is now:
+    // `quote` was read before the Shopify calls).
+    await clearAttention(tx, quote.shop, quote.id, ["SYNC_FAILED", "TAG_COLLISION", "DRAFT_DELETED", "CHANGED_IN_SHOPIFY", "PRICE_MISMATCH"]);
     await audit(tx, actor, quote.id, adopted ? "sync.adopted" : "sync.succeeded", { draftOrderId: result.id });
     // Closed while this sync ran: the cancel or expiry saw no draft order yet, so delete it now.
     // The update above waited for the closing transaction's row lock, so `saved` has its status.
@@ -348,11 +348,8 @@ ${t("email.viewQuote")}: ${link}`.trim(),
 
 const markSent = async (quoteId: string, job: SendInvoiceJob, invoiceUrl: string | null) => {
   await db.$transaction(async (tx) => {
-    const { attention } = await tx.quote.findUniqueOrThrow({ where: { id: quoteId }, select: { attention: true } });
-    await transition(tx, job.shop, quoteId, "send", "SENT", {
-      attention: withoutItems(attention, ["INVOICE_FAILED"]) ?? Prisma.DbNull,
-      invoiceUrl,
-    });
+    await transition(tx, job.shop, quoteId, "send", "SENT", { invoiceUrl });
+    await clearAttention(tx, job.shop, quoteId, ["INVOICE_FAILED"]);
     await audit(tx, system(job.shop, "send-invoice"), quoteId, "quote.sent", { versionId: job.versionId });
   });
   logger.info({ shop: job.shop, quoteId, versionId: job.versionId }, "quote sent");

@@ -4,13 +4,14 @@ import db from "../db.server";
 import { unauthenticated } from "../shopify.server";
 import { addDraftTags, getSubmittedDraft, quoteTag } from "../shopify/draft-orders.server";
 import { getCompanyLocation } from "../shopify/companies.server";
-import type { WebhookActor } from "./actor";
+import type { Prisma } from "@prisma/client";
+import type { SystemActor, WebhookActor } from "./actor";
 import { raise } from "./attention.server";
 import { notify } from "./notify.server";
 import { audit } from "./audit.server";
 import { type LineProblem, linesKey } from "./pricing";
 import { createRequestedQuote } from "./quote-request.server";
-import { type QuoteStatus, transition } from "./quote.server";
+import { type QuoteStatus, TRANSITIONS, transition } from "./quote.server";
 
 // Shopify webhook payloads (REST shape: numeric ids, snake_case), only the fields we read.
 type DraftOrderPayload = {
@@ -26,8 +27,26 @@ type GetAdmin = (shop: string) => Promise<AdminApiContext>;
 const defaultGetAdmin: GetAdmin = async (shop) => (await unauthenticated.admin(shop)).admin;
 
 const ACTIVE: QuoteStatus[] = ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"];
+const ORDERABLE: readonly string[] = TRANSITIONS.order;
 const gid = (type: string, id: number) => `gid://shopify/${type}/${id}`;
 const webhookActor = (shop: string, topic: string): WebhookActor => ({ type: "WEBHOOK", shop, reason: topic });
+
+// Scenario 1: the quote's draft order was completed in Shopify. With a revision open, what was paid is
+// the synced (last sent) version, so it is the current one again; the unapproved revision stays in history.
+const markOrdered = async (
+  tx: Prisma.TransactionClient,
+  actor: WebhookActor | SystemActor,
+  quote: { id: string; shop: string; status: string; currentVersionId: string | null; syncedVersionId: string | null; assignedToUserId: bigint | null },
+  orderId: string,
+  via?: string,
+) => {
+  await transition(tx, quote.shop, quote.id, "order", "ORDERED", { orderId });
+  if (quote.syncedVersionId && quote.syncedVersionId !== quote.currentVersionId) {
+    await tx.quote.update({ where: { id: quote.id }, data: { currentVersionId: quote.syncedVersionId } });
+  }
+  await audit(tx, actor, quote.id, "quote.ordered", { orderId, from: quote.status, ...(via ? { via } : {}) });
+  await notify(tx, quote.shop, "quoteOrdered", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
+};
 
 const processWebhook = async (topic: string, shop: string, payload: unknown, getAdmin = defaultGetAdmin) => {
   logger.info({ topic, shop }, "processing webhook");
@@ -72,10 +91,8 @@ const onDraftUpdate = async (shop: string, payload: DraftOrderPayload) => {
     if (payload.status === "completed" && payload.order_id) {
       // Scenario 1: Shopify completes a draft order only once.
       const orderId = gid("Order", payload.order_id);
-      if (quote.status === "APPROVED" || quote.status === "SENT") {
-        await transition(tx, shop, quote.id, "order", "ORDERED", { orderId });
-        await audit(tx, actor, quote.id, "quote.ordered", { orderId });
-        await notify(tx, shop, "quoteOrdered", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
+      if (ORDERABLE.includes(quote.status)) {
+        await markOrdered(tx, actor, quote, orderId);
       } else if (quote.status !== "ORDERED") {
         // e.g. the buyer paid just before the quote was cancelled: keep the order, tell a human.
         await tx.quote.update({ where: { id: quote.id }, data: { orderId } });
@@ -200,4 +217,4 @@ const onProductGone = async (
   logger.info({ shop, productId, code, lines: lines.length }, "product lines flagged");
 };
 
-export { processWebhook };
+export { markOrdered, processWebhook };

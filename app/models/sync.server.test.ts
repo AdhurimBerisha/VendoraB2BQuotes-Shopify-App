@@ -6,6 +6,7 @@ import { quoteTag } from "../shopify/draft-orders.server";
 import { fakeShopify } from "../test/fake-shopify";
 import { staff, testQuote, testShop } from "../test/factories";
 import type { AttentionItem } from "./attention";
+import { raise } from "./attention.server";
 import { redactShop } from "./privacy.server";
 import { cancelQuote } from "./quote.server";
 import { STALE_MS, SyncInFlight, runSendInvoice, runSync } from "./sync.server";
@@ -307,6 +308,35 @@ test("cancelled while the first sync creates the draft order: the sync queues it
   ]);
   await runSync(shopify.admin, { shop: SHOP, quoteId: quote.id, op: "delete" });
   expect(shopify.drafts).toHaveLength(0);
+});
+
+test("a successful sync clears its own items, not one raised while it ran", async () => {
+  const shopify = fakeShopify();
+  const quote = await queuedQuote();
+  await db.$transaction((tx) => raise(tx, SHOP, quote.id, { code: "SYNC_FAILED", message: "earlier" }));
+  const graphql = shopify.admin.graphql;
+  shopify.admin.graphql = (async (query: string, options?: Parameters<typeof graphql>[1]) => {
+    const response = await graphql(query, options);
+    // The buyer asks for changes while Shopify creates the draft order.
+    if (query.includes("VendoraDraftOrderCreate")) {
+      await db.$transaction((tx) => raise(tx, SHOP, quote.id, { code: "CHANGES_REQUESTED", message: "more" }));
+    }
+    return response;
+  }) as typeof graphql;
+
+  await runSync(shopify.admin, upsert(quote.id));
+
+  expect(codes((await load(quote.id)).attention)).toEqual(["CHANGES_REQUESTED"]);
+});
+
+test("two items raised at once are both kept", async () => {
+  const quote = await queuedQuote();
+  await Promise.all(
+    (["PRODUCT_DELETED", "ORDER_ON_CLOSED_QUOTE"] as const).map((code) =>
+      db.$transaction((tx) => raise(tx, SHOP, quote.id, { code })),
+    ),
+  );
+  expect(codes((await load(quote.id)).attention).sort()).toEqual(["ORDER_ON_CLOSED_QUOTE", "PRODUCT_DELETED"]);
 });
 
 test("an upsert that claims a cancelled quote deletes instead", async () => {

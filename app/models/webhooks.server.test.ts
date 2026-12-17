@@ -8,6 +8,7 @@ import { staff, testQuote, testShop } from "../test/factories";
 import type { AttentionItem } from "./attention";
 import { redactShop } from "./privacy.server";
 import { sendQuote } from "./sync.server";
+import { reviseQuote } from "./version.server";
 import { processWebhook } from "./webhooks.server";
 
 let SHOP: string;
@@ -66,6 +67,24 @@ test("an APPROVED quote whose draft order is completed in Shopify is ORDERED too
   await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, draftPayload(draftNumber, { status: "completed", order_id: 78 }));
 
   expect((await load(quote.id)).status).toBe("ORDERED");
+});
+
+test("the buyer pays the sent link while a revision waits (DRAFT or PENDING_APPROVAL): ORDERED", async () => {
+  for (const status of ["DRAFT", "PENDING_APPROVAL"]) {
+    const { quote, draftNumber } = await sentQuote();
+    const revision = await reviseQuote(staff(SHOP, fakeShopify().admin), quote.id);
+    await db.quote.update({ where: { id: quote.id }, data: { status } });
+
+    await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, draftPayload(draftNumber, { status: "completed", order_id: 80 }));
+
+    const saved = await load(quote.id);
+    expect(saved.status).toBe("ORDERED");
+    expect(saved.orderId).toBe("gid://shopify/Order/80");
+    expect(codes(saved.attention)).toEqual([]);
+    // What was paid is the sent version: it is current again (reports count its total); v2 stays in history.
+    expect(saved.currentVersionId).toBe(quote.currentVersionId);
+    expect(revision.id).not.toBe(quote.currentVersionId);
+  }
 });
 
 test("order on a cancelled quote: keeps the order id, raises ORDER_ON_CLOSED_QUOTE", async () => {
