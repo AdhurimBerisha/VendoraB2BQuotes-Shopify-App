@@ -4,9 +4,9 @@ import db from "../db.server";
 import { unauthenticated } from "../shopify.server";
 import { addDraftTags, getSubmittedDraft, quoteTag } from "../shopify/draft-orders.server";
 import { getCompanyLocation } from "../shopify/companies.server";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import type { SystemActor, WebhookActor } from "./actor";
-import { raise } from "./attention.server";
+import { clearAttention, raise } from "./attention.server";
 import { notify } from "./notify.server";
 import { audit } from "./audit.server";
 import { type LineProblem, linesKey } from "./pricing";
@@ -64,6 +64,7 @@ const processWebhook = async (topic: string, shop: string, payload: unknown, get
       if (product.status && product.status !== "active") {
         return onProductGone(shop, product, "PRODUCT_NOT_ACTIVE");
       }
+      if (product.status === "active") return onProductActive(shop, product);
       return;
     }
     default:
@@ -195,6 +196,8 @@ const onDraftDelete = async (shop: string, payload: { id: number }) => {
   });
 };
 
+const problemsOf = (line: { problems: Prisma.JsonValue }) => (line.problems as LineProblem[] | null) ?? [];
+
 // Scenario 9: flag the product's lines on the current version of every open quote.
 // Older versions stay as they were.
 const onProductGone = async (
@@ -208,13 +211,35 @@ const onProductGone = async (
     include: { version: { select: { quoteId: true } } },
   });
   for (const line of lines) {
-    const problems = new Set([...((line.problems as LineProblem[] | null) ?? []), code]);
+    const problems = new Set([...problemsOf(line), code]);
     await db.$transaction(async (tx) => {
       await tx.quoteLine.update({ where: { id: line.id }, data: { problems: [...problems] } });
       await raise(tx, shop, line.version.quoteId, { code, data: { productId, title: line.titleSnapshot } });
     });
   }
   logger.info({ shop, productId, code, lines: lines.length }, "product lines flagged");
+};
+
+// Active again (e.g. set to draft by mistake): take back the PRODUCT_NOT_ACTIVE flags, and the
+// quote's attention item once none of its lines is inactive any more.
+const onProductActive = async (shop: string, payload: ProductPayload) => {
+  const productId = gid("Product", payload.id);
+  const lines = await db.quoteLine.findMany({
+    where: { productId, version: { currentOf: { is: { shop, status: { in: ACTIVE } } } } },
+    include: { version: { select: { quoteId: true } } },
+  });
+  const flagged = lines.filter((line) => problemsOf(line).includes("PRODUCT_NOT_ACTIVE"));
+  for (const line of flagged) {
+    await db.$transaction(async (tx) => {
+      const problems = problemsOf(line).filter((problem) => problem !== "PRODUCT_NOT_ACTIVE");
+      await tx.quoteLine.update({ where: { id: line.id }, data: { problems: problems.length ? problems : Prisma.DbNull } });
+      const versionLines = await tx.quoteLine.findMany({ where: { versionId: line.versionId }, select: { problems: true } });
+      if (!versionLines.some((other) => problemsOf(other).includes("PRODUCT_NOT_ACTIVE"))) {
+        await clearAttention(tx, shop, line.version.quoteId, ["PRODUCT_NOT_ACTIVE"]);
+      }
+    });
+  }
+  if (flagged.length) logger.info({ shop, productId, lines: flagged.length }, "product active again, lines unflagged");
 };
 
 export { markOrdered, processWebhook };

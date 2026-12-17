@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { Prisma } from "@prisma/client";
 import db from "../db.server";
 import type { AttentionItem } from "../models/attention";
 import { redactShop } from "../models/privacy.server";
@@ -86,6 +87,22 @@ test("draft edited in Shopify without a webhook: CHANGED_IN_SHOPIFY once, not ag
   const [item] = (saved.attention as AttentionItem[]) ?? [];
   expect(item).toMatchObject({ code: "CHANGED_IN_SHOPIFY", data: { theirs: "gid://shopify/ProductVariant/1:9" } });
   expect(await db.auditEvent.count({ where: { quoteId: quote.id, action: "attention.raised" } })).toBe(1);
+});
+
+test("a Shopify edit a person resolved isn't flagged again the next night; a new edit is", async () => {
+  const shopify = fakeShopify({ variants: inStock });
+  const { quote, draft } = await sentQuote(shopify);
+  shopify.editDraftInShopify(draft.id, [{ variantId: "gid://shopify/ProductVariant/1", quantity: 9 }]);
+  await runReconcileShop(SHOP, deps(shopify));
+  // Resolved, e.g. "Keep Shopify's version": the item goes, the draft order stays as Shopify has it.
+  await db.quote.update({ where: { id: quote.id }, data: { attention: Prisma.DbNull, syncStatus: "SYNCED" } });
+
+  await runReconcileShop(SHOP, deps(shopify));
+  expect((await load(quote.id)).attention).toBeNull();
+
+  shopify.editDraftInShopify(draft.id, [{ variantId: "gid://shopify/ProductVariant/1", quantity: 4 }]);
+  await runReconcileShop(SHOP, deps(shopify));
+  expect(codes((await load(quote.id)).attention)).toEqual(["CHANGED_IN_SHOPIFY"]);
 });
 
 test("a quote in sync stays untouched", async () => {

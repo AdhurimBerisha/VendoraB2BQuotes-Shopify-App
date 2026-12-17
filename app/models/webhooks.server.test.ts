@@ -225,6 +225,13 @@ test("products/update to archived → PRODUCT_NOT_ACTIVE; an active update chang
 
   const [line] = await db.quoteLine.findMany({ where: { versionId: quote.currentVersionId! } });
   expect(line.problems).toEqual(["PRODUCT_NOT_ACTIVE"]);
+  expect(codes((await load(quote.id)).attention)).toEqual(["PRODUCT_NOT_ACTIVE"]);
+
+  // Active again (set to draft by mistake): the flag and the attention item go away.
+  await processWebhook("PRODUCTS_UPDATE", SHOP, { id: 1, status: "active" });
+  const [after] = await db.quoteLine.findMany({ where: { versionId: quote.currentVersionId! } });
+  expect(after.problems).toBeNull();
+  expect((await load(quote.id)).attention).toBeNull();
 });
 
 // M3.5: company draft orders made outside Vendora.

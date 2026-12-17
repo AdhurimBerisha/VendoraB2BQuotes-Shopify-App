@@ -14,6 +14,9 @@ import { type DraftLineInput, reviseQuote, saveDraftLines, toLineInput } from ".
 
 // Separate from attention.server.ts: sync.server imports that file, and these actions call sync.
 
+// The items that come with syncStatus NEEDS_ATTENTION (sync, webhooks, reconcile).
+const SYNC_CODES: AttentionCode[] = ["SYNC_FAILED", "RETRIES_EXHAUSTED", "TAG_COLLISION", "DRAFT_DELETED", "CHANGED_IN_SHOPIFY", "PRICE_MISMATCH"];
+
 const isRevisable = (status: string) => (TRANSITIONS.revise as readonly string[]).includes(status as QuoteStatus);
 
 // "gid://shopify/ProductVariant/1:2|custom:Freight:1|…" (linesKey in pricing.ts) → line keys.
@@ -98,6 +101,16 @@ const resolveAttention = async (actor: StaffActor, quoteId: string, code: Attent
 
   await db.$transaction(async (tx) => {
     await clearAttention(tx, actor.shop, quoteId, [code]);
+    // The last sync problem was handled without a new sync (cancel, keep Shopify's version, dismiss):
+    // don't leave the quote marked as a sync problem. A sync action already set QUEUED.
+    const after = await tx.quote.findFirstOrThrow({
+      where: { id: quoteId, shop: actor.shop },
+      select: { attention: true, syncStatus: true, draftOrderId: true },
+    });
+    const syncProblemLeft = attentionItems(after.attention).some((item) => SYNC_CODES.includes(item.code));
+    if (after.syncStatus === "NEEDS_ATTENTION" && !syncProblemLeft) {
+      await tx.quote.update({ where: { id: quoteId }, data: { syncStatus: after.draftOrderId ? "SYNCED" : "NONE" } });
+    }
     await audit(tx, actor, quoteId, "attention.resolved", { code, action });
   });
   logger.info({ shop: actor.shop, quoteId, code, action }, "attention resolved");

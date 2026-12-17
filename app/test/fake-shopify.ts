@@ -81,6 +81,7 @@ type FakeDraft = {
   lines?: { variantId: string | null; quantity: number }[]; // a draft made outside Vendora (M3.5), or edited in Shopify
   status?: "OPEN" | "INVOICE_SENT" | "COMPLETED";
   orderId?: string;
+  updatedAt: string; // like Shopify: changes only when the draft order is written
 };
 
 const userErrorsJson = (field: string, messages: string[]) =>
@@ -123,10 +124,11 @@ const fakeShopify = ({
         locationId: purchasingCompany.companyLocationId,
         input: variables.input,
         invoiceSentAt: null,
+        updatedAt: now(),
       };
       drafts.push(draft);
       return Response.json({
-        data: { draftOrderCreate: { draftOrder: { id: draft.id, updatedAt: now() }, userErrors: [] } },
+        data: { draftOrderCreate: { draftOrder: { id: draft.id, updatedAt: draft.updatedAt }, userErrors: [] } },
       });
     }
     if (query.includes("VendoraDraftOrderUpdate")) {
@@ -135,8 +137,9 @@ const fakeShopify = ({
       if (!draft) return userErrorsJson("draftOrderUpdate", ["Draft order does not exist"]);
       draft.input = { ...draft.input, ...variables.input }; // omitted fields stay, like Shopify
       draft.tags = variables.input.tags ?? draft.tags;
+      draft.updatedAt = now();
       return Response.json({
-        data: { draftOrderUpdate: { draftOrder: { id: draft.id, updatedAt: now() }, userErrors: [] } },
+        data: { draftOrderUpdate: { draftOrder: { id: draft.id, updatedAt: draft.updatedAt }, userErrors: [] } },
       });
     }
     if (query.includes("VendoraDraftOrderDelete")) {
@@ -179,7 +182,7 @@ const fakeShopify = ({
           draftOrder: draft && {
             id: draft.id,
             status: draft.status ?? (draft.invoiceSentAt ? "INVOICE_SENT" : "OPEN"),
-            updatedAt: now(),
+            updatedAt: draft.updatedAt,
             order: draft.orderId ? { id: draft.orderId } : null,
             lineItems: {
               nodes: (draft.lines ?? inputLines).map((line) => ({
@@ -330,7 +333,7 @@ const fakeShopify = ({
 
   // A draft order that already exists in Shopify (e.g. made by someone else, or by a crashed attempt).
   const seedDraft = (draft: Pick<FakeDraft, "tags" | "companyId" | "locationId" | "lines">) => {
-    const seeded: FakeDraft = { id: `gid://shopify/DraftOrder/${drafts.length + 1}`, input: {}, invoiceSentAt: null, ...draft };
+    const seeded: FakeDraft = { id: `gid://shopify/DraftOrder/${drafts.length + 1}`, input: {}, invoiceSentAt: null, updatedAt: now(), ...draft };
     drafts.push(seeded);
     return seeded;
   };
@@ -351,6 +354,7 @@ const fakeShopify = ({
       const draft = find(id);
       if (!draft) throw new Error(`no draft ${id}`);
       draft.lines = lines;
+      draft.updatedAt = new Date(Math.max(Date.now(), Date.parse(draft.updatedAt) + 1)).toISOString();
     },
     deleteDraftInShopify: (id: string) => {
       const index = drafts.findIndex((draft) => draft.id === id);

@@ -51,6 +51,7 @@ const sentQuote = async (shopify: ReturnType<typeof fakeShopify>) => {
     locationId: "gid://shopify/CompanyLocation/1",
     input: {},
     invoiceSentAt: null,
+    updatedAt: new Date().toISOString(),
   } as (typeof shopify.drafts)[number]);
   return testQuote(SHOP, {
     overrides: { status: "SENT", assignedToUserId: REP, draftOrderId: shopify.drafts.at(-1)!.id },

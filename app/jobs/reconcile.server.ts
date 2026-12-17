@@ -68,6 +68,10 @@ const checkQuote = async (admin: AdminApiContext, shop: string, quote: OpenQuote
       await markOrdered(tx, actor, current, draft.order.id, "reconcile");
       return "ordered";
     }
+    // This state of the draft order was already seen (its webhook, our own sync, or an earlier run):
+    // a change in it was flagged then and maybe resolved since ("Keep Shopify's version"); don't flag it again.
+    const draftUpdatedAt = new Date(draft.updatedAt);
+    if (current.shopifyUpdatedAt && draftUpdatedAt <= current.shopifyUpdatedAt) return "ok";
     const synced = quote.versions.find((version) => version.id === current.syncedVersionId);
     if (!synced) return "ok";
     // M12.4: only the chosen lines are in the draft order.
@@ -78,7 +82,7 @@ const checkQuote = async (admin: AdminApiContext, shop: string, quote: OpenQuote
     if (ours === theirs) return "ok";
     const known = attentionItems(current.attention).find((item) => item.code === "CHANGED_IN_SHOPIFY");
     if (known?.data?.theirs === theirs) return "ok"; // already flagged, nothing new
-    await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "NEEDS_ATTENTION" } });
+    await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "NEEDS_ATTENTION", shopifyUpdatedAt: draftUpdatedAt } });
     await raise(tx, shop, quote.id, { code: "CHANGED_IN_SHOPIFY", data: { ours, theirs } });
     await audit(tx, actor, quote.id, "attention.raised", { code: "CHANGED_IN_SHOPIFY", via: "reconcile" });
     return "changed";
