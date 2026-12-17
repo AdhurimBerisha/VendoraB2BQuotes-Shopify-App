@@ -13,18 +13,22 @@ const lockedAttention = async (tx: Prisma.TransactionClient, shop: string, quote
 
 // Adds an attention item. When a quote first needs attention, managers get one email;
 // more items on the same quote don't send more until it is clear again.
+// quiet: the caller sends one email for many quotes itself. Returns whether the quote had no items before.
 const raise = async (
   tx: Prisma.TransactionClient,
   shop: string,
   quoteId: string,
   item: Omit<AttentionItem, "at">,
+  { quiet = false }: { quiet?: boolean } = {},
 ) => {
   const attention = await lockedAttention(tx, shop, quoteId);
   await tx.quote.update({ where: { id: quoteId }, data: { attention: withItem(attention, item) } });
-  if (attentionItems(attention).length === 0) {
+  const first = attentionItems(attention).length === 0;
+  if (first && !quiet) {
     await notify(tx, shop, "needsAttention", { kind: "managers" }, { quoteId });
   }
   logger.info({ shop, quoteId, code: item.code }, "attention raised");
+  return first;
 };
 
 // Removes the items with these codes (resolved), keeping whatever else is on the quote now.

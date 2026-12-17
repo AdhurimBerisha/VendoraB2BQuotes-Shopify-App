@@ -210,14 +210,24 @@ const onProductGone = async (
     where: { productId, version: { currentOf: { is: { shop, status: { in: ACTIVE } } } } },
     include: { version: { select: { quoteId: true } } },
   });
+  // Quotes that needed no attention before: one email for all of them, not one per quote.
+  const newlyFlagged = new Set<string>();
   for (const line of lines) {
     const problems = new Set([...problemsOf(line), code]);
     await db.$transaction(async (tx) => {
       await tx.quoteLine.update({ where: { id: line.id }, data: { problems: [...problems] } });
-      await raise(tx, shop, line.version.quoteId, { code, data: { productId, title: line.titleSnapshot } });
+      const item = { code, data: { productId, title: line.titleSnapshot } };
+      if (await raise(tx, shop, line.version.quoteId, item, { quiet: true })) newlyFlagged.add(line.version.quoteId);
     });
   }
-  logger.info({ shop, productId, code, lines: lines.length }, "product lines flagged");
+  const [firstQuoteId] = newlyFlagged;
+  if (newlyFlagged.size === 1) {
+    await notify(db, shop, "needsAttention", { kind: "managers" }, { quoteId: firstQuoteId });
+  } else if (firstQuoteId) {
+    const product = lines[0]?.titleSnapshot ?? "";
+    await notify(db, shop, "productInactive", { kind: "managers" }, { quoteId: firstQuoteId, count: newlyFlagged.size, product });
+  }
+  logger.info({ shop, productId, code, lines: lines.length, emailedFor: newlyFlagged.size }, "product lines flagged");
 };
 
 // Active again (e.g. set to draft by mistake): take back the PRODUCT_NOT_ACTIVE flags, and the

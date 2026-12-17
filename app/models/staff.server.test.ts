@@ -6,7 +6,17 @@ import { ForbiddenError, NotFoundError } from "../lib/errors";
 import { staff } from "../test/factories";
 import type { Role } from "./actor";
 import { redactShop } from "./privacy.server";
-import { deleteView, getSavedViews, saveView, setDiscountLimit, setRole, upsertStaffFromSession } from "./staff.server";
+import {
+  deleteView,
+  getNotificationPrefs,
+  getSavedViews,
+  notificationPrefsFromForm,
+  saveNotificationPrefs,
+  saveView,
+  setDiscountLimit,
+  setRole,
+  upsertStaffFromSession,
+} from "./staff.server";
 
 const SHOP = `vitest-${randomUUID()}.myshopify.com`;
 
@@ -227,4 +237,21 @@ describe("saved views", () => {
     await saveView(a, "View 3", "q=replaced"); // replacing at the limit is fine
     expect((await getSavedViews(a)).find((view) => view.name === "View 3")?.query).toBe("q=replaced");
   });
+});
+
+test("notifications: a rep sees no manager-only switches, and saving keeps the manager choices", async () => {
+  const admin = {} as AdminApiContext;
+  await db.staffMember.create({ data: { shop: SHOP, shopifyUserId: 601n, displayName: "Prefs", notificationPrefs: { needsAttention: false } } });
+  const rep = staff(SHOP, admin, "REP", 601n);
+
+  const { types } = await getNotificationPrefs(rep);
+  expect(types).toContain("quoteViewed");
+  expect(types).not.toContain("needsAttention");
+  expect(types).not.toContain("approvalNeeded");
+
+  const form = new FormData(); // every switch off
+  await saveNotificationPrefs(rep, notificationPrefsFromForm(form, "REP"));
+  const manager = await getNotificationPrefs(staff(SHOP, admin, "MANAGER", 601n));
+  expect(manager.types).toContain("needsAttention");
+  expect(manager.prefs).toMatchObject({ quoteViewed: false, needsAttention: false, quoteRequested: true });
 });

@@ -15,6 +15,7 @@ const EMAIL_TYPES = [
   "changesRequested",
   "quoteRequested",
   "buyerMessage", // M12.5
+  "productInactive", // one email when a product leaves several open quotes, not one per quote
 ] as const;
 type EmailType = (typeof EMAIL_TYPES)[number];
 
@@ -28,6 +29,8 @@ type EmailParams = {
   reasons?: { code: string; detail?: string }[]; // approval reasons, translated per recipient
   date?: string;
   declineReason?: string; // M12.1: DeclineReason code, translated per recipient
+  count?: number; // productInactive: open quotes flagged
+  product?: string; // productInactive: the product's title
 };
 
 const escapeHtml = (value: string) =>

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import db from "../db.server";
+import { enqueue } from "../jobs/queue.server";
 import { UserError } from "../lib/errors";
 import { D } from "../lib/money";
 import { fakeShopify } from "../test/fake-shopify";
@@ -10,6 +11,10 @@ import { redactShop } from "./privacy.server";
 import { sendQuote } from "./sync.server";
 import { reviseQuote } from "./version.server";
 import { processWebhook } from "./webhooks.server";
+
+vi.mock("../jobs/queue.server", () => ({ enqueue: vi.fn(async () => "job-id"), getBoss: vi.fn(async () => ({})) }));
+const emails = () =>
+  vi.mocked(enqueue).mock.calls.filter(([queue]) => queue === "send-email").map(([, job]) => job as { type: string; params: Record<string, unknown> });
 
 let SHOP: string;
 let nextDraft = 5000;
@@ -232,6 +237,27 @@ test("products/update to archived → PRODUCT_NOT_ACTIVE; an active update chang
   const [after] = await db.quoteLine.findMany({ where: { versionId: quote.currentVersionId! } });
   expect(after.problems).toBeNull();
   expect((await load(quote.id)).attention).toBeNull();
+});
+
+test("a product leaving several open quotes sends managers one email; leaving one quote, that quote's email", async () => {
+  await db.staffMember.create({ data: { shop: SHOP, shopifyUserId: 9001n, displayName: "Manager", role: "MANAGER", email: "manager@shop.test" } });
+  const onProduct = async (productId: string) => {
+    const quote = await testQuote(SHOP, { overrides: { status: "DRAFT" } });
+    await db.quoteLine.updateMany({ where: { versionId: quote.currentVersionId! }, data: { productId } });
+    return quote;
+  };
+  const [a, b] = [await onProduct("gid://shopify/Product/77"), await onProduct("gid://shopify/Product/77")];
+  vi.mocked(enqueue).mockClear();
+
+  await processWebhook("PRODUCTS_UPDATE", SHOP, { id: 77, status: "draft" });
+  expect(codes((await load(a.id)).attention)).toEqual(["PRODUCT_NOT_ACTIVE"]);
+  expect(codes((await load(b.id)).attention)).toEqual(["PRODUCT_NOT_ACTIVE"]);
+  expect(emails()).toEqual([expect.objectContaining({ type: "productInactive", params: expect.objectContaining({ count: 2 }) })]);
+
+  await onProduct("gid://shopify/Product/78");
+  vi.mocked(enqueue).mockClear();
+  await processWebhook("PRODUCTS_DELETE", SHOP, { id: 78 });
+  expect(emails()).toEqual([expect.objectContaining({ type: "needsAttention" })]);
 });
 
 // M3.5: company draft orders made outside Vendora.

@@ -123,7 +123,12 @@ export const ErrorBoundary = () => {
   );
 };
 
-export const meta: MetaFunction = () => [{ name: "robots", content: "noindex" }];
+export const meta: MetaFunction<typeof loader> = ({ data: page }) => {
+  const { t } = createI18n(LOCALE);
+  // No loader data on an error page (bad or expired link).
+  const title = page ? t("publicQuote.title", { number: page.label, version: page.version }) : t("publicQuote.pageTitle");
+  return [{ title }, { name: "robots", content: "noindex" }];
+};
 
 export default function PublicQuote() {
   const { superseded, label, version, quote } = useLoaderData<typeof loader>();
@@ -179,7 +184,7 @@ export default function PublicQuote() {
                   : t("publicQuote.paymentTerms", { terms: quote.paymentTerms.name })}
               </p>
             )}
-            {/* Also above the table: on a phone the table scrolls sideways and hides the total column. */}
+            {/* Also above the table: on a phone the lines are long cards and the total is far down. */}
             {quote.choiceFailed && <p role="alert">{t("publicQuote.errors.choiceFailed")}</p>}
             <p className={styles.summaryTotal} aria-live="polite">
               {t("publicQuote.total")}: {total}
@@ -201,7 +206,7 @@ export default function PublicQuote() {
                 <tbody>
                   {quote.lines.map((line) => (
                     <tr key={line.id} className={isChosen(line) ? undefined : styles.unchosen}>
-                      <td>{line.sku}</td>
+                      <td data-label={t("pdf.sku")}>{line.sku}</td>
                       <td>
                         {choosing && line.choice !== null ? (
                           <label className={styles.choice}>
@@ -228,10 +233,10 @@ export default function PublicQuote() {
                           <span className={styles.breaks}>{t("publicQuote.priceBreaks", { breaks: line.priceBreaks })}</span>
                         )}
                       </td>
-                      <td className={styles.num}>{line.quantity}</td>
-                      <td className={styles.num}>{line.unitPrice}</td>
-                      <td className={styles.num}>{line.discount}</td>
-                      <td className={styles.num}>{line.lineTotal}</td>
+                      <td className={styles.num} data-label={t("pdf.qty")}>{line.quantity}</td>
+                      <td className={styles.num} data-label={t("pdf.unitPrice")}>{line.unitPrice}</td>
+                      <td className={styles.num} data-label={t("pdf.discount")}>{line.discount}</td>
+                      <td className={styles.num} data-label={t("pdf.lineTotal")}>{line.lineTotal}</td>
                     </tr>
                   ))}
                 </tbody>

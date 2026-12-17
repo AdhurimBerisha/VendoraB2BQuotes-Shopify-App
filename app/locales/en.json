@@ -697,7 +697,8 @@
         "quoteDeclined": "A buyer declined my quote",
         "changesRequested": "A buyer asked for changes to my quote",
         "quoteRequested": "A new quote request came in (managers)",
-        "buyerMessage": "A buyer wrote a message on my quote"
+        "buyerMessage": "A buyer wrote a message on my quote",
+        "productInactive": "A product on several open quotes was deleted, archived or set to draft (managers)"
       }
     },
     "errors": {
@@ -779,10 +780,12 @@
     "quoteDeclined": { "subject": "Declined: {{quoteLabel}}", "body": "The buyer declined {{quoteLabel}}. Reason: {{declineReason}}.", "action": "Open quote" },
     "changesRequested": { "subject": "Changes requested: {{quoteLabel}}", "body": "The buyer asked for changes to {{quoteLabel}}. Start a new version to answer them. Their message:", "action": "Open quote" },
     "buyerMessage": { "subject": "New message on {{quoteLabel}}", "body": "The buyer wrote a message on {{quoteLabel}}:", "action": "Open quote" },
+    "productInactive": { "subject": "{{count}} quotes need attention", "body": "{{product}} was deleted, archived or set to draft. It is on {{count}} open quotes. Open the dashboard to see them.", "action": "Open dashboard" },
     "quoteRequested": { "subject": "New quote request: {{quoteLabel}}", "body": "A buyer asked for a quote from the store. It is now {{quoteLabel}}, a draft quote with no one assigned. Check the prices, then submit it.", "action": "Open quote" }
   },
   "publicQuote": {
     "title": "Quote {{number}} – version {{version}}",
+    "pageTitle": "Quote",
     "skip": "Skip to quote",
     "superseded": "This quote was updated. Check your email for the latest version.",
     "priceBreaks": "Price breaks: {{breaks}}",

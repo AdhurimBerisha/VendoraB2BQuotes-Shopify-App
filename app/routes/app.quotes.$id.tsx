@@ -561,6 +561,7 @@ function ExpiryForm({ expiresOn, today }: { expiresOn: string; today: string }) 
           details={t("quote.expiry.help")}
           name="expiresOn"
           value={expiresOn}
+          defaultView={(expiresOn || today).slice(0, 7)} // opens on the saved date's month, not this month
           allow={`${today}--`}
           required
         ></s-date-field>
