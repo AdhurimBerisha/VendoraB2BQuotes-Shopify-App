@@ -31,7 +31,10 @@ const shopify = shopifyApp({
       try {
         await upsertShopOnInstall(admin, session.shop);
       } catch (error) {
-        logger.error({ shop: session.shop, error }, "afterAuth shop upsert failed");
+        // The Shopify library throws Responses (e.g. 401 while tokens are being exchanged): log the status,
+        // a Response serialises to {}.
+        const detail = error instanceof Response ? `HTTP ${error.status} response` : error;
+        logger.error({ shop: session.shop, error: detail }, "afterAuth shop upsert failed");
       }
     },
   },
