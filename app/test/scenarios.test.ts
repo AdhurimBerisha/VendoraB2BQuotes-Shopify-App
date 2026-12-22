@@ -52,7 +52,7 @@ const backdateClaim = (quoteId: string) =>
 test.each<Fault>(["throttled", "http429"])("create %s: claim released, the retry makes exactly one draft order", async (fault) => {
   const shopify = fakeShopify();
   shopify.failNext("VendoraDraftOrderCreate", fault);
-  const quote = await testQuote(SHOP, { overrides: { syncStatus: "QUEUED" } });
+  const quote = await testQuote(SHOP, { overrides: { status: "APPROVED", syncStatus: "QUEUED" } });
 
   await expect(runSync(shopify.admin, upsert(quote.id))).rejects.toBeInstanceOf(ShopifyThrottled);
   expect(shopify.drafts).toHaveLength(0);
@@ -71,7 +71,7 @@ test.each<Fault>(["throttled", "http429"])("create %s: claim released, the retry
 test.each<Fault>(["http500", "network"])("create fails with %s: kept claimed, the stale retry makes one draft order", async (fault) => {
   const shopify = fakeShopify();
   shopify.failNext("VendoraDraftOrderCreate", fault);
-  const quote = await testQuote(SHOP, { overrides: { syncStatus: "QUEUED" } });
+  const quote = await testQuote(SHOP, { overrides: { status: "APPROVED", syncStatus: "QUEUED" } });
 
   await expect(runSync(shopify.admin, upsert(quote.id))).rejects.toThrow();
   expect((await load(quote.id)).syncStatus).toBe("SYNCING");
@@ -87,7 +87,7 @@ test.each<Fault>(["http500", "network"])("create fails with %s: kept claimed, th
 test("access denied (missing scope or plan): FAILED with SYNC_FAILED, not retried", async () => {
   const shopify = fakeShopify();
   shopify.failNext("VendoraDraftOrderCreate", "accessDenied");
-  const quote = await testQuote(SHOP, { overrides: { syncStatus: "QUEUED" } });
+  const quote = await testQuote(SHOP, { overrides: { status: "APPROVED", syncStatus: "QUEUED" } });
 
   await runSync(shopify.admin, upsert(quote.id)); // returns: pg-boss doesn't retry
 

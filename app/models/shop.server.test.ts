@@ -95,7 +95,7 @@ test("a sync denied because B2B is gone flags the shop; a denied sync on a B2B s
   // Missing scope: the draft order is refused, companies still answer.
   const scopeProblem = fakeShopify();
   scopeProblem.failNext("VendoraDraftOrderCreate", "accessDenied");
-  const first = await testQuote(shop, { overrides: { syncStatus: "QUEUED" } });
+  const first = await testQuote(shop, { overrides: { status: "APPROVED", syncStatus: "QUEUED" } });
   await runSync(scopeProblem.admin, job(first.id));
   expect((await db.quote.findUniqueOrThrow({ where: { id: first.id } })).syncStatus).toBe("FAILED");
   expect(await flag(shop)).toBe(false);
@@ -104,7 +104,7 @@ test("a sync denied because B2B is gone flags the shop; a denied sync on a B2B s
   const noB2b = fakeShopify();
   noB2b.failNext("VendoraDraftOrderCreate", "accessDenied");
   noB2b.failNext("VendoraCompanySearch", "accessDenied");
-  const second = await testQuote(shop, { overrides: { syncStatus: "QUEUED" } });
+  const second = await testQuote(shop, { overrides: { status: "APPROVED", syncStatus: "QUEUED" } });
   await runSync(noB2b.admin, job(second.id));
   expect((await db.quote.findUniqueOrThrow({ where: { id: second.id } })).syncStatus).toBe("FAILED");
   expect(await flag(shop)).toBe(true);

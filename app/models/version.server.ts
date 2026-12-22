@@ -1,6 +1,7 @@
 import { logger } from "../lib/logger.server";
 import type { QuoteLine } from "@prisma/client";
 import db from "../db.server";
+import { addDaysEndOfDay } from "../lib/dates";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { D, type Money } from "../lib/money";
 import { ShopifyDenied } from "../shopify/client.server";
@@ -343,6 +344,9 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
     const old = quote?.currentVersion;
     if (!quote || !old) throw new NotFoundError();
     await transition(tx, actor.shop, quoteId, "revise", "DRAFT");
+    // Past its expiry: a new one, as for a new quote, or the hourly job would expire it again.
+    const now = new Date();
+    const shop = quote.expiresAt && quote.expiresAt <= now ? await tx.shop.findUniqueOrThrow({ where: { id: actor.shop } }) : null;
 
     const next = await tx.quoteVersion.create({
       data: {
@@ -384,6 +388,7 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
       data: {
         currentVersionId: next.id,
         lockVersion: { increment: 1 },
+        ...(shop && { expiresAt: addDaysEndOfDay(now, shop.defaultExpiryDays, shop.timezone) }),
       },
     });
     // The new version answers the buyer's change request.

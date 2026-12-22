@@ -21,7 +21,7 @@ afterAll(async () => {
   await db.$disconnect();
 });
 
-const queuedQuote = (shop = SHOP) => testQuote(shop, { overrides: { syncStatus: "QUEUED" } });
+const queuedQuote = (shop = SHOP) => testQuote(shop, { overrides: { status: "APPROVED", syncStatus: "QUEUED" } });
 
 const depsFor = (shopify: ReturnType<typeof fakeShopify>) => ({
   getAdmin: async () => shopify.admin,
