@@ -60,7 +60,9 @@ const startWorkers = async () => {
   // every 60 s (~0.5 queries/s).
   // ponytail: polling, LISTEN/NOTIFY (pg-boss `notify`) if 10 s feels slow and the pooler allows it
   const one = { batchSize: 1, pollingIntervalSeconds: 10 };
-  const slow = { batchSize: 1, pollingIntervalSeconds: 60 };
+  // With batchSize 1 a poll takes one job, so a backlog of emails left one per minute: while more than one
+  // job waits, fetch without pausing. pg-boss refreshes that count about once a minute.
+  const slow = { batchSize: 1, pollingIntervalSeconds: 60, burstWhenReadyExceeds: 1 };
 
   await boss.work<SyncJob>("sync-draft-order", one, handle("sync-draft-order", (job) => runSyncDraftOrder(job.data)));
   await boss.work<SendInvoiceJob>("send-invoice", one, handle("send-invoice", (job) => runSendInvoiceJob(job.data)));
