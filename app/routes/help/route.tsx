@@ -434,6 +434,10 @@ export default function Help() {
                 <strong>I don&apos;t get emails.</strong> <Ui>Settings → Notifications</Ui> shows the address and which
                 emails you get. Shopify must have a verified email address for you.
               </li>
+              <li>
+                <strong>A Shopify Flow workflow fails after you reinstalled Vendora.</strong> In Shopify Flow, open the
+                workflow, delete its <Ui>Create quote</Ui> step, add it again with the same settings, and save.
+              </li>
             </ul>
           </Section>
 
