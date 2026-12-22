@@ -1,8 +1,8 @@
-// Fails if shopify.app.toml and the staging/dev configs disagree on scopes, webhooks or the app proxy.
+// Fails if shopify.app.toml and the staging/dev configs disagree on scopes, webhooks, the app proxy or network access.
 // Only client_id, name and URLs may differ between the two apps. Run: node scripts/check-toml-sync.mjs
 import { existsSync, readFileSync } from "node:fs";
 
-const SECTIONS = ["access_scopes", "webhooks", "app_proxy"];
+const SECTIONS = ["access_scopes", "webhooks", "app_proxy", "network_access"];
 
 // The lines of the compared sections (and their sub-tables), without comments, blank lines or URLs.
 const pick = (file) => {
@@ -21,7 +21,7 @@ const pick = (file) => {
 const main = pick("shopify.app.toml");
 for (const other of ["shopify.app.staging.toml", "shopify.app.dev.toml"].filter((f) => existsSync(f))) {
   if (!main || main !== pick(other)) {
-    console.error(`shopify.app.toml and ${other} differ in scopes, webhooks or app proxy`);
+    console.error(`shopify.app.toml and ${other} differ in scopes, webhooks, app proxy or network access`);
     process.exit(1);
   }
 }

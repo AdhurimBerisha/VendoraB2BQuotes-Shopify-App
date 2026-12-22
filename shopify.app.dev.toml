@@ -49,3 +49,8 @@ automatically_update_urls_on_dev = true
 url = "/proxy"
 prefix = "apps"
 subpath = "vendora"
+
+# Required for apps with a theme block or app proxy. Empty: the quote button only calls the store's own
+# domain (cart.js, the app proxy). List any other server storefront code starts to use.
+[network_access]
+allowed_sources = []
