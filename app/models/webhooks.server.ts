@@ -44,6 +44,12 @@ const markOrdered = async (
   if (quote.syncedVersionId && quote.syncedVersionId !== quote.currentVersionId) {
     await tx.quote.update({ where: { id: quote.id }, data: { currentVersionId: quote.syncedVersionId } });
   }
+  // A sync that failed because the draft order was already paid is no problem any more.
+  await clearAttention(tx, quote.shop, quote.id, ["SYNC_FAILED", "RETRIES_EXHAUSTED", "INVOICE_FAILED"]);
+  await tx.quote.updateMany({
+    where: { id: quote.id, OR: [{ syncStatus: "FAILED" }, { syncStatus: "NEEDS_ATTENTION", attention: { equals: Prisma.DbNull } }] },
+    data: { syncStatus: "SYNCED", syncError: null },
+  });
   await audit(tx, actor, quote.id, "quote.ordered", { orderId, from: quote.status, ...(via ? { via } : {}) });
   await notify(tx, quote.shop, "quoteOrdered", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
 };
@@ -73,20 +79,23 @@ const processWebhook = async (topic: string, shop: string, payload: unknown, get
 };
 
 const onDraftUpdate = async (shop: string, payload: DraftOrderPayload) => {
-  const quote = await db.quote.findFirst({
-    where: { shop, draftOrderId: gid("DraftOrder", payload.id) },
-    include: { versions: { include: { lines: true } } },
-  });
-  if (!quote) return; // not ours
+  const draftOrderId = gid("DraftOrder", payload.id);
   const updatedAt = new Date(payload.updated_at);
-  // Scenario 6: a duplicate, an out-of-order delivery, or our own change.
-  if (quote.shopifyUpdatedAt && updatedAt <= quote.shopifyUpdatedAt) {
-    logger.info({ quoteId: quote.id }, "draft order webhook ignored (not newer)");
-    return;
-  }
   const actor = webhookActor(shop, "draft_orders/update");
 
   await db.$transaction(async (tx) => {
+    // Lock, then read: staff may be revising or cancelling the quote, or a sync writing it, right now.
+    await tx.$executeRaw`SELECT 1 FROM "Quote" WHERE shop = ${shop} AND "draftOrderId" = ${draftOrderId} FOR UPDATE`;
+    const quote = await tx.quote.findFirst({
+      where: { shop, draftOrderId },
+      include: { versions: { include: { lines: true } } },
+    });
+    if (!quote) return; // not ours
+    // Scenario 6: a duplicate, an out-of-order delivery, or our own change.
+    if (quote.shopifyUpdatedAt && updatedAt <= quote.shopifyUpdatedAt) {
+      logger.info({ quoteId: quote.id }, "draft order webhook ignored (not newer)");
+      return;
+    }
     await tx.quote.update({ where: { id: quote.id }, data: { shopifyUpdatedAt: updatedAt } });
 
     if (payload.status === "completed" && payload.order_id) {
@@ -94,7 +103,7 @@ const onDraftUpdate = async (shop: string, payload: DraftOrderPayload) => {
       const orderId = gid("Order", payload.order_id);
       if (ORDERABLE.includes(quote.status)) {
         await markOrdered(tx, actor, quote, orderId);
-      } else if (quote.status !== "ORDERED") {
+      } else if (quote.status !== "ORDERED" && quote.orderId !== orderId) {
         // e.g. the buyer paid just before the quote was cancelled: keep the order, tell a human.
         await tx.quote.update({ where: { id: quote.id }, data: { orderId } });
         await raise(tx, shop, quote.id, { code: "ORDER_ON_CLOSED_QUOTE", data: { orderId, status: quote.status } });
@@ -181,14 +190,16 @@ const importDraft = async (
 };
 
 const onDraftDelete = async (shop: string, payload: { id: number }) => {
-  const quote = await db.quote.findFirst({ where: { shop, draftOrderId: gid("DraftOrder", payload.id) } });
   // Cancelled quotes delete their own draft orders.
-  if (!quote || !ACTIVE.includes(quote.status as QuoteStatus)) return;
+  const where = { shop, draftOrderId: gid("DraftOrder", payload.id), status: { in: ACTIVE } };
+  const quote = await db.quote.findFirst({ where });
+  if (!quote) return;
   await db.$transaction(async (tx) => {
-    await tx.quote.update({
-      where: { id: quote.id },
+    const { count } = await tx.quote.updateMany({
+      where: { ...where, id: quote.id },
       data: { draftOrderId: null, syncedVersionId: null, syncStatus: "NEEDS_ATTENTION" },
     });
+    if (count !== 1) return; // closed, ordered or given a new draft order meanwhile
     await raise(tx, shop, quote.id, { code: "DRAFT_DELETED" });
     await audit(tx, webhookActor(shop, "draft_orders/delete"), quote.id, "attention.raised", {
       code: "DRAFT_DELETED",

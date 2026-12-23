@@ -6,8 +6,8 @@ import { isDegraded, recordHealth, resetHealth } from "../models/health.server";
 import { redactShop } from "../models/privacy.server";
 import type { SyncJob } from "../models/sync.server";
 import { testQuote, testShop } from "../test/factories";
-import { enqueue } from "./queue.server";
-import { handle } from "./workers.server";
+import { enqueue, getBoss } from "./queue.server";
+import { handle, startWorkers } from "./workers.server";
 
 vi.mock("./queue.server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./queue.server")>()),
@@ -75,4 +75,15 @@ test("degraded: 10 failures and no success in 5 minutes; one success clears it",
   resetHealth();
   for (let i = 0; i < 10; i++) recordHealth("shopify", false, now - 6 * 60_000);
   expect(isDegraded("shopify", now)).toBe(false);
+});
+
+test("the 60 s queues drain a backlog instead of taking one job per minute", async () => {
+  const work = vi.fn<(...args: unknown[]) => Promise<string>>().mockResolvedValue("worker-id");
+  vi.mocked(getBoss).mockResolvedValueOnce({ work, schedule: vi.fn() } as unknown as Awaited<ReturnType<typeof getBoss>>);
+  await startWorkers();
+
+  const options = Object.fromEntries(work.mock.calls.map(([name, option]) => [name, option]));
+  for (const queue of ["send-email", "flow-trigger", "privacy"]) {
+    expect(options[queue]).toEqual({ batchSize: 1, pollingIntervalSeconds: 60, burstWhenReadyExceeds: 1 });
+  }
 });

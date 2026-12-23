@@ -29,18 +29,24 @@ const CLOCK_SKEW_MS = 60_000;
 // Closed without an order: their draft order is deleted (cancelQuote, expireQuote, customerAction).
 const CLOSED_DRAFT = ["CANCELLED", "EXPIRED", "DECLINED"];
 
+// A new version is being worked on: the synced (last sent) version stays the one in Shopify.
+const UNAPPROVED = ["DRAFT", "PENDING_APPROVAL"];
+
 // Thrown when another attempt holds the quote; the job throws so pg-boss retries later.
 class SyncInFlight extends Error {}
 
-type SyncJob = { shop: string; quoteId: string; op: "upsert" | "delete"; send?: { message: string } };
+// versionId: the version "Send" was clicked for; a newer one is synced but not emailed.
+type SendRequest = { message: string; versionId?: string };
+type SyncJob = { shop: string; quoteId: string; op: "upsert" | "delete"; send?: SendRequest };
 type SendInvoiceJob = { shop: string; quoteId: string; versionId: string; message: string };
 type QuoteWithVersion = Prisma.QuoteGetPayload<{ include: { currentVersion: { include: { lines: true } } } }>;
+type VersionToSync = NonNullable<QuoteWithVersion["currentVersion"]>;
 
 const system = (shop: string, reason: string): SystemActor => ({ type: "SYSTEM", shop, reason });
 
 // syncStatus → QUEUED, and the job, inside the caller's transaction: a QUEUED quote always has a job.
 // A SYNCED quote may be synced again (draftOrderUpdate). Call getBoss() before the transaction (see enqueue).
-const queueSync = async (tx: Prisma.TransactionClient, actor: Actor, quoteId: string, send?: { message: string }) => {
+const queueSync = async (tx: Prisma.TransactionClient, actor: Actor, quoteId: string, send?: SendRequest) => {
   const { count } = await tx.quote.updateMany({
     where: {
       id: quoteId,
@@ -55,7 +61,7 @@ const queueSync = async (tx: Prisma.TransactionClient, actor: Actor, quoteId: st
   await audit(tx, actor, quoteId, "sync.requested", { send: !!send });
 };
 
-const requestSync = async (actor: Actor, quoteId: string, send?: { message: string }) => {
+const requestSync = async (actor: Actor, quoteId: string, send?: SendRequest) => {
   requirePermission(actor, "quote.send");
   await assertB2b(actor.shop); // M5.3: without B2B every draft order for a company fails
   await getBoss(); // start pg-boss outside the transaction (see enqueue)
@@ -76,7 +82,18 @@ const sendQuote = async (actor: StaffActor, quoteId: string, message: string) =>
     ((line.problems as LineProblem[] | null) ?? []).some((problem) => BLOCKING.includes(problem)),
   );
   if (blocked) throw new UserError("quote.errors.blockingProblems");
-  await requestSync(actor, quoteId, { message: message.slice(0, 5000) });
+  await requestSync(actor, quoteId, { message: message.slice(0, 5000), versionId: quote.currentVersion.id });
+};
+
+// Closed while a sync ran: the cancel or expiry may have seen no draft order, or its delete job ran too early.
+// Call after an update in the same transaction (it waited for the closing transaction's row lock).
+const queueDeleteIfClosed = async (tx: Prisma.TransactionClient, quote: { id: string; shop: string; status: string }) => {
+  if (!CLOSED_DRAFT.includes(quote.status)) return false;
+  await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "QUEUED", syncError: null } });
+  // No singletonKey: the closer's own delete job may still be pending; a second delete is a no-op.
+  await enqueue("sync-draft-order", { shop: quote.shop, quoteId: quote.id, op: "delete" }, { tx });
+  logger.info({ quoteId: quote.id, status: quote.status }, "quote closed during sync, draft order delete queued");
+  return true;
 };
 
 // Runs inside the sync-draft-order job. syncStatus: QUEUED → SYNCING → SYNCED | FAILED | NEEDS_ATTENTION.
@@ -106,12 +123,20 @@ const runSync = async (admin: AdminApiContext, job: SyncJob) => {
     }
     return; // SYNCED / FAILED / NONE: nothing to do
   }
+  if (quote.status === "ORDERED") {
+    // Paid meanwhile: the draft order is completed and can't change any more.
+    await db.quote.update({ where: { id: quote.id }, data: { syncStatus: "SYNCED", syncError: null } });
+    logger.info({ shop, quoteId }, "sync skipped: quote already ordered");
+    return;
+  }
 
   try {
     // An upsert queued before a cancel, expiry or decline may claim the quote first, and "Retry" after a
     // failed delete queues an upsert: on a closed quote both delete, never re-create the draft order.
     if (job.op === "delete" || CLOSED_DRAFT.includes(quote.status)) await doDelete(admin, quote);
-    else await doUpsert(admin, quote, job.send);
+    else if (UNAPPROVED.includes(quote.status)) await syncLastSent(admin, quote);
+    else if (quote.currentVersion) await doUpsert(admin, quote, quote.currentVersion, job.send);
+    else throw new Error(`Quote ${quote.id} has no current version`);
   } catch (error) {
     if (error instanceof ShopifyThrottled) {
       // Nothing happened in Shopify: free the claim so pg-boss's retry can run at once.
@@ -127,7 +152,13 @@ const runSync = async (admin: AdminApiContext, job: SyncJob) => {
     if (error instanceof ShopifyUserErrors || error instanceof ShopifyDenied) {
       const message = error instanceof ShopifyDenied ? `Missing permission: ${error.message}` : error.message;
       await db.$transaction(async (tx) => {
-        await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "FAILED", syncError: message } });
+        const saved = await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "FAILED", syncError: message } });
+        if (saved.status === "ORDERED") {
+          // Paid while this sync ran: Shopify refuses changes to a completed draft order. Not a problem.
+          await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "SYNCED", syncError: null } });
+          return;
+        }
+        if (!CLOSED_DRAFT.includes(quote.status) && (await queueDeleteIfClosed(tx, saved))) return;
         await raise(tx, shop, quote.id, { code: "SYNC_FAILED", message });
         await audit(tx, system(shop, "sync-draft-order"), quote.id, "sync.failed", { message });
       });
@@ -141,9 +172,21 @@ const runSync = async (admin: AdminApiContext, job: SyncJob) => {
   }
 };
 
-const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: { message: string }) => {
-  const version = quote.currentVersion;
-  if (!version) throw new Error(`Quote ${quote.id} has no current version`);
+// A revision is open (e.g. "Overwrite" or a retry): the buyer's link must keep the last sent version, never
+// prices or terms nobody approved. Nothing sent yet = nothing to change in Shopify.
+const syncLastSent = async (admin: AdminApiContext, quote: QuoteWithVersion) => {
+  const synced = quote.syncedVersionId
+    ? await db.quoteVersion.findUnique({ where: { id: quote.syncedVersionId }, include: { lines: { orderBy: { position: "asc" } } } })
+    : null;
+  if (synced) return doUpsert(admin, { ...quote, paymentTermsTemplateId: null, depositPct: null }, synced);
+  await db.quote.updateMany({
+    where: { id: quote.id, syncStatus: "SYNCING" },
+    data: { syncStatus: quote.draftOrderId ? "SYNCED" : "NONE" },
+  });
+  logger.info({ quoteId: quote.id, status: quote.status }, "sync skipped: no approved version to sync");
+};
+
+const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, version: VersionToSync, send?: SendRequest) => {
   const actor = system(quote.shop, "sync-draft-order");
   const shop = await db.shop.findUniqueOrThrow({ where: { id: quote.shop } });
   const location = await getCompanyLocation(admin, quote.companyLocationId);
@@ -210,19 +253,20 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: 
         draftOrderId: result.id,
         syncedVersionId: version.id,
         shopifyUpdatedAt: new Date(result.updatedAt),
+        // A draft order made again has a new checkout link; the buyer's page must not keep the dead one.
+        ...(quote.invoiceUrl && after?.invoiceUrl ? { invoiceUrl: after.invoiceUrl } : {}),
       },
     });
     // B-18: one error model; a successful sync clears what it resolved (from the attention as it is now:
     // `quote` was read before the Shopify calls).
     await clearAttention(tx, quote.shop, quote.id, ["SYNC_FAILED", "TAG_COLLISION", "DRAFT_DELETED", "CHANGED_IN_SHOPIFY", "PRICE_MISMATCH"]);
     await audit(tx, actor, quote.id, adopted ? "sync.adopted" : "sync.succeeded", { draftOrderId: result.id });
-    // Closed while this sync ran: the cancel or expiry saw no draft order yet, so delete it now.
-    // The update above waited for the closing transaction's row lock, so `saved` has its status.
-    if (CLOSED_DRAFT.includes(saved.status)) {
+    if (await queueDeleteIfClosed(tx, saved)) return;
+    if (saved.poNumber !== quote.poNumber) {
+      // Saved while this sync ran, so Shopify may have the old one: sync once more, then send.
       await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "QUEUED" } });
-      // No singletonKey: the closer's own delete job may still be pending; a second delete is a no-op.
-      await enqueue("sync-draft-order", { shop: quote.shop, quoteId: quote.id, op: "delete" }, { tx });
-      logger.info({ quoteId: quote.id, status: saved.status }, "quote closed during sync, draft order delete queued");
+      await enqueue("sync-draft-order", { shop: quote.shop, quoteId: quote.id, op: "upsert", send }, { tx });
+      logger.info({ quoteId: quote.id }, "PO number changed during sync, syncing again");
       return;
     }
     if (mismatch) {
@@ -233,7 +277,7 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, send?: 
       });
       return;
     }
-    if (send) {
+    if (send && (!send.versionId || send.versionId === version.id)) {
       const sendJob: SendInvoiceJob = { shop: quote.shop, quoteId: quote.id, versionId: version.id, message: send.message };
       await enqueue("send-invoice", sendJob, { singletonKey: version.id, tx });
     }
@@ -259,8 +303,24 @@ const measureSearchLag = (admin: AdminApiContext, quoteId: string) => {
   })().catch((error: unknown) => logger.warn({ quoteId, error: String(error) }, "search_lag: measurement failed"));
 };
 
+// The order is linked and managers are told now, not only when the webhook comes. A quote that is open again
+// (expired, then revised) is left to the webhook or the nightly reconcile, which mark it ORDERED.
+const keepPaidDraft = async (quote: { id: string; shop: string }, orderId: string | null) => {
+  await db.$transaction(async (tx) => {
+    const saved = await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "SYNCED" } });
+    if (!orderId || saved.orderId || !CLOSED_DRAFT.includes(saved.status)) return;
+    await tx.quote.update({ where: { id: quote.id }, data: { orderId } });
+    await raise(tx, quote.shop, quote.id, { code: "ORDER_ON_CLOSED_QUOTE", data: { orderId, status: saved.status } });
+    await audit(tx, system(quote.shop, "sync-draft-order"), quote.id, "attention.raised", { code: "ORDER_ON_CLOSED_QUOTE" });
+  });
+  logger.info({ quoteId: quote.id, orderId }, "draft order already paid, not deleted");
+};
+
 const doDelete = async (admin: AdminApiContext, quote: { id: string; shop: string; draftOrderId: string | null }) => {
   if (quote.draftOrderId) {
+    // Shopify deletes even a completed draft order. Paid just before we closed the quote: keep it.
+    const draft = await drafts.getDraftForReconcile(admin, quote.draftOrderId);
+    if (draft?.status === "COMPLETED") return keepPaidDraft(quote, draft.order?.id ?? null);
     try {
       await drafts.deleteDraftOrder(admin, quote.draftOrderId);
     } catch (error) {

@@ -169,6 +169,7 @@ const fakeShopify = ({
             status: "OPEN",
             updatedAt: now(),
             invoiceSentAt: draft.invoiceSentAt,
+            invoiceUrl: `https://shop.test/invoices/${draft.id.split("/").pop()}`,
             subtotalPriceSet: { presentmentMoney: { amount: subtotal, currencyCode: "USD" } },
           },
         },
