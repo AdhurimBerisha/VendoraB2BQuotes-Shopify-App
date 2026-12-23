@@ -78,9 +78,15 @@ test("degraded: 10 failures and no success in 5 minutes; one success clears it",
 });
 
 test("the 60 s queues drain a backlog instead of taking one job per minute", async () => {
+  const listeners = process.listenerCount("SIGTERM");
   const work = vi.fn<(...args: unknown[]) => Promise<string>>().mockResolvedValue("worker-id");
   vi.mocked(getBoss).mockResolvedValueOnce({ work, schedule: vi.fn() } as unknown as Awaited<ReturnType<typeof getBoss>>);
+  // No real shutdown handler: on Linux vitest ends its worker with SIGTERM, which would call stop() on this fake.
+  const once = vi.spyOn(process, "once").mockReturnValue(process);
   await startWorkers();
+  expect(once.mock.calls.map(([signal]) => signal)).toEqual(["SIGTERM", "SIGINT"]);
+  once.mockRestore();
+  expect(process.listenerCount("SIGTERM")).toBe(listeners);
 
   const options = Object.fromEntries(work.mock.calls.map(([name, option]) => [name, option]));
   for (const queue of ["send-email", "flow-trigger", "privacy"]) {
