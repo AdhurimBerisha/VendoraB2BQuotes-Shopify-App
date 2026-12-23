@@ -113,3 +113,17 @@ test("a stored logo URL on another host is never fetched", async () => {
   expect((await loadQuotePdfData(shopify.admin, SHOP, quote.id)).logoUrl).toBeNull();
   await db.shop.update({ where: { id: SHOP }, data: { logoUrl: null } });
 });
+
+test("priced above the catalog: the PDF shows no list total or negative discount", async () => {
+  const quote = await testQuote(SHOP);
+  const set = (listTotal: number, discountTotal: number) =>
+    db.quoteVersion.update({ where: { id: quote.currentVersionId! }, data: { listTotal, discountTotal, total: 20 } });
+
+  await set(15, -5);
+  const above = await loadQuotePdfData(shopify.admin, SHOP, quote.id);
+  expect(above.discounts).toBeNull();
+  expect((await renderQuotePdf(above)).subarray(0, 4).toString()).toBe("%PDF");
+
+  await set(25, 5);
+  expect((await loadQuotePdfData(shopify.admin, SHOP, quote.id)).discounts).toEqual({ listTotal: "$25.00", discountTotal: "$5.00" });
+});

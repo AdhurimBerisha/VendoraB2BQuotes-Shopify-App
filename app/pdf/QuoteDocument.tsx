@@ -117,14 +117,18 @@ const QuoteDocument = ({ q }: { q: QuotePdfData }) => {
         ))}
 
         <View style={styles.totals} wrap={false}>
-          <View style={styles.totalRow}>
-            <Text>{t("pdf.listTotal")}</Text>
-            <Text>{q.listTotal}</Text>
-          </View>
-          <View style={styles.totalRow}>
-            <Text>{t("pdf.discounts")}</Text>
-            <Text>−{q.discountTotal}</Text>
-          </View>
+          {q.discounts !== null && (
+            <>
+              <View style={styles.totalRow}>
+                <Text>{t("pdf.listTotal")}</Text>
+                <Text>{q.discounts.listTotal}</Text>
+              </View>
+              <View style={styles.totalRow}>
+                <Text>{t("pdf.discounts")}</Text>
+                <Text>−{q.discounts.discountTotal}</Text>
+              </View>
+            </>
+          )}
           <View style={[styles.totalRow, styles.th]}>
             <Text>{t("pdf.totalExclTax")}</Text>
             <Text>{q.total}</Text>

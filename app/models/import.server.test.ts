@@ -210,3 +210,23 @@ test("a locked version can't receive an import", async () => {
     new UserError("quote.errors.versionLocked"),
   );
 });
+
+test("a failure after the lines were saved doesn't offer the import again (append would add them twice)", async () => {
+  const quote = await testQuote(SHOP);
+  await db.quoteLine.updateMany({ where: { versionId: quote.currentVersionId! }, data: { variantId: MIN, quantity: 5 } });
+  const actor = staff(SHOP, shopify.admin);
+  const imp = await startImport(actor, quote.id, csvFile("sku,quantity\nSNOW-MIN-01,15"));
+  // The step after saveDraftLines: its transaction is the second one of the commit.
+  // (Assigned, not spied: restoring a spy removes the method from Prisma's client proxy.)
+  const original = db.$transaction.bind(db);
+  let calls = 0;
+  const failSecond = (...args: Parameters<typeof original>) =>
+    ++calls === 2 ? Promise.reject(new Error("db down")) : original(...args);
+  db.$transaction = failSecond as typeof db.$transaction;
+  await expect(commitImport(actor, imp.id, "append")).rejects.toThrow("db down");
+  db.$transaction = original as typeof db.$transaction;
+
+  await expect(commitImport(actor, imp.id, "append")).rejects.toBeInstanceOf(ConflictError);
+  const line = await db.quoteLine.findFirstOrThrow({ where: { versionId: quote.currentVersionId!, variantId: MIN } });
+  expect(line.quantity).toBe(20);
+});

@@ -6,7 +6,7 @@ import { type Money, toShopifyAmount } from "../lib/money";
 import { getActor } from "../models/actor.server";
 import { audit } from "../models/audit.server";
 import { requirePermission } from "../models/permissions";
-import { marginOf } from "../models/pricing";
+import { marginOf, quotedUnitPrice } from "../models/pricing";
 import { listFiltersSchema, quoteLabel, quoteWhere, searchFilters, viewFilters } from "../models/quote.server";
 import { getShop, orB2bLost } from "../models/shop.server";
 import { listStaff } from "../models/staff.server";
@@ -59,7 +59,7 @@ const withLineColumns = async <Row extends object>(quotes: ExportQuote[], quoteR
       sku: line.sku ?? "",
       product: line.titleSnapshot,
       quantity: String(line.quantity),
-      unitPrice: toShopifyAmount(line.overridePrice ?? line.catalogPrice, quote.currencyCode),
+      unitPrice: toShopifyAmount(quotedUnitPrice(line), quote.currencyCode),
       discountPct: line.discountPct?.toString() ?? "",
       lineTotal: toShopifyAmount(line.lineTotal, quote.currencyCode),
       // M12.4: "" = required, OPTIONAL or an alternative group; chosen = in the total and the draft order.

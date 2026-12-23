@@ -218,3 +218,8 @@ test("worst choice: a deep alternative behind a full-price default is what the r
   expect(worst.total.toFixed(2)).toBe("200.00"); // 100 + 100
   expect(worst.marginPct?.toString()).toBe("28.6"); // (140 − 100) / 140
 });
+
+test("a price with more decimals than the currency is not a discount", () => {
+  const result = totals([{ quantity: 100, catalogPrice: D("1.234") }], null, "USD");
+  expect([result.listTotal.toFixed(2), result.total.toFixed(2), result.discountTotal.toFixed(2)]).toEqual(["123.00", "123.00", "0.00"]);
+});

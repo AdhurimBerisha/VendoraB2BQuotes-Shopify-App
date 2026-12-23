@@ -78,8 +78,10 @@ const loadQuotePdfData = async (
       discount: line.discountPct && !line.discountPct.isZero() ? `${line.discountPct.toString()} %` : "",
       lineTotal: money(line.lineTotal),
     })),
-    listTotal: money(version.listTotal),
-    discountTotal: money(version.discountTotal),
+    // Priced above the catalog: no list total or "discount" on the buyer's document.
+    discounts: version.discountTotal.isNegative()
+      ? null
+      : { listTotal: money(version.listTotal), discountTotal: money(version.discountTotal) },
     total: money(version.total),
     hasChoices: version.lines.some((line) => line.choice !== null),
     note: version.note,

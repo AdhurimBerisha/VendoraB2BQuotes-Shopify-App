@@ -294,7 +294,7 @@ const getDraftForReconcile = async (admin: AdminApiContext, id: string) => {
       `#graphql
       query VendoraReconcileDraft($id: ID!) {
         draftOrder(id: $id) {
-          id status updatedAt
+          id status updatedAt note2
           order { id }
           lineItems(first: 250) { nodes { title quantity variant { id } } }
         }

@@ -381,17 +381,34 @@ const savePoNumber = async (
   const poNumber = value.trim() || null;
   if (poNumber && poNumber.length > PO_MAX) throw new UserError("quote.errors.poNumberTooLong", { max: PO_MAX });
   // Database first: a sync starting now sends the new number too (draftOrderInput).
-  const draftOrderId = await db.$transaction(async (tx) => {
-    const { count } = await tx.quote.updateMany({
+  const { draftOrderId, previous } = await db.$transaction(async (tx) => {
+    // Lock, then read as it is now: a first sync may have just made the draft order.
+    await tx.$executeRaw`SELECT 1 FROM "Quote" WHERE id = ${quote.id} AND shop = ${quote.shop} FOR UPDATE`;
+    const current = await tx.quote.findFirst({
       where: { id: quote.id, shop: quote.shop, status: { in: OPEN } },
-      data: { poNumber },
+      select: { draftOrderId: true, poNumber: true },
     });
-    if (count !== 1) throw new ConflictError("quote.errors.poNumberClosed");
+    if (!current) throw new ConflictError("quote.errors.poNumberClosed");
+    await tx.quote.update({ where: { id: quote.id }, data: { poNumber } });
     await audit(tx, actor, quote.id, "quote.po_number_set", { poNumber });
-    // As it is now: a first sync may have just made the draft order.
-    return (await tx.quote.findUniqueOrThrow({ where: { id: quote.id }, select: { draftOrderId: true } })).draftOrderId;
+    return { draftOrderId: current.draftOrderId, previous: current.poNumber };
   });
-  if (draftOrderId) await updateDraftOrder(await getAdmin(), draftOrderId, { poNumber });
+  if (draftOrderId) {
+    try {
+      await updateDraftOrder(await getAdmin(), draftOrderId, { poNumber });
+    } catch (error) {
+      // Put the old number back: the buyer's next try must see a change to send, not go on to a checkout without it.
+      await db.$transaction(async (tx) => {
+        const { count } = await tx.quote.updateMany({
+          where: { id: quote.id, shop: quote.shop, poNumber },
+          data: { poNumber: previous },
+        });
+        if (count) await audit(tx, actor, quote.id, "quote.po_number_set", { poNumber: previous, undone: true });
+      });
+      logger.warn({ shop: quote.shop, quoteId: quote.id, error: String(error) }, "po number not saved in Shopify, undone");
+      throw error;
+    }
+  }
   logger.info(
     { shop: quote.shop, quoteId: quote.id, by: actor.type, cleared: poNumber === null, draftOrder: !!draftOrderId },
     "po number saved",

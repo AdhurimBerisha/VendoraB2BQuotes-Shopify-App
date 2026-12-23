@@ -7,6 +7,7 @@ import { fakeShopify } from "../test/fake-shopify";
 import { staff, testQuote, testShop } from "../test/factories";
 import type { AttentionItem } from "./attention";
 import { raise } from "./attention.server";
+import { runReconcileShop } from "../jobs/reconcile.server";
 import { redactShop } from "./privacy.server";
 import { cancelQuote, expireQuote, savePaymentTerms, setPoNumber } from "./quote.server";
 import { STALE_MS, SyncInFlight, runSendInvoice, runSync } from "./sync.server";
@@ -641,4 +642,56 @@ test("paid at the moment staff revise: ORDERED on the version that was paid", as
     processWebhook("DRAFT_ORDERS_UPDATE", SHOP, paidPayload(quote.draftOrderId!)),
   );
   expect(await load(quote.id)).toMatchObject({ status: "ORDERED", currentVersionId: quote.currentVersionId });
+});
+
+test("Shopify took v2 but the answer was lost, then the buyer paid: ORDERED on v2, by webhook or reconcile", async () => {
+  for (const via of ["webhook", "reconcile"]) {
+    const shopify = fakeShopify();
+    const quote = await syncedQuote(shopify);
+    const v2 = await reviseQuote(staff(SHOP, shopify.admin), quote.id);
+    await db.quote.update({ where: { id: quote.id }, data: { status: "APPROVED", syncStatus: "QUEUED" } });
+    shopify.failNext("VendoraDraftOrderUpdate", "crashAfterCommit");
+    await expect(runSync(shopify.admin, upsert(quote.id))).rejects.toThrow("socket hang up");
+    expect((await load(quote.id)).syncedVersionId).toBe(quote.currentVersionId); // still v1 here
+
+    if (via === "webhook") {
+      const note = shopify.drafts[0].input.note as string;
+      await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, { ...paidPayload(quote.draftOrderId!), note });
+    } else {
+      shopify.completeDraft(quote.draftOrderId!, "gid://shopify/Order/77");
+      await db.quote.update({ where: { id: quote.id }, data: { syncStatus: "NEEDS_ATTENTION" } }); // the sync gave up
+      await runReconcileShop(SHOP, { getAdmin: async () => shopify.admin });
+    }
+
+    expect(await load(quote.id)).toMatchObject({ status: "ORDERED", currentVersionId: v2.id, syncedVersionId: v2.id });
+  }
+});
+
+test("the create's answer was lost, then the quote was cancelled: the retry finds and deletes the draft order", async () => {
+  const shopify = fakeShopify();
+  const quote = await queuedQuote();
+  shopify.failNext("VendoraDraftOrderCreate", "crashAfterCommit");
+  await expect(runSync(shopify.admin, upsert(quote.id))).rejects.toThrow("socket hang up");
+  await cancelQuote(staff(SHOP, shopify.admin), quote.id);
+  expect(shopify.drafts).toHaveLength(1);
+  await db.quote.update({ where: { id: quote.id }, data: { syncClaimedAt: new Date(Date.now() - STALE_MS - 1000) } });
+
+  await runSync(shopify.admin, upsert(quote.id));
+
+  expect(shopify.drafts).toHaveLength(0);
+  expect(await load(quote.id)).toMatchObject({ status: "CANCELLED", syncStatus: "NONE", draftOrderId: null });
+});
+
+test("a PO number Shopify didn't take is undone, so the next try sends it", async () => {
+  const shopify = fakeShopify();
+  const quote = await syncedQuote(shopify);
+  await setPoNumber(staff(SHOP, shopify.admin), quote.id, "PO-1");
+  shopify.failNext("VendoraDraftOrderUpdate", "network");
+
+  await expect(setPoNumber(staff(SHOP, shopify.admin), quote.id, "PO-2")).rejects.toThrow();
+  expect((await load(quote.id)).poNumber).toBe("PO-1");
+
+  await setPoNumber(staff(SHOP, shopify.admin), quote.id, "PO-2");
+  expect((await load(quote.id)).poNumber).toBe("PO-2");
+  expect(shopify.drafts[0].input.poNumber).toBe("PO-2");
 });

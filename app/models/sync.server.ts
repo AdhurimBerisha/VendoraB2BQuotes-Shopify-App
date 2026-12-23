@@ -133,7 +133,12 @@ const runSync = async (admin: AdminApiContext, job: SyncJob) => {
   try {
     // An upsert queued before a cancel, expiry or decline may claim the quote first, and "Retry" after a
     // failed delete queues an upsert: on a closed quote both delete, never re-create the draft order.
-    if (job.op === "delete" || CLOSED_DRAFT.includes(quote.status)) await doDelete(admin, quote);
+    if (job.op === "delete") await doDelete(admin, quote);
+    else if (CLOSED_DRAFT.includes(quote.status)) {
+      // A create whose answer was lost before the quote closed: the draft order exists, but its id was never saved.
+      const draftOrderId = quote.draftOrderId ?? (await findOwnDraft(admin, quote)).match?.id ?? null;
+      await doDelete(admin, { ...quote, draftOrderId });
+    }
     else if (UNAPPROVED.includes(quote.status)) await syncLastSent(admin, quote);
     else if (quote.currentVersion) await doUpsert(admin, quote, quote.currentVersion, job.send);
     else throw new Error(`Quote ${quote.id} has no current version`);
@@ -186,6 +191,19 @@ const syncLastSent = async (admin: AdminApiContext, quote: QuoteWithVersion) => 
   logger.info({ quoteId: quote.id, status: quote.status }, "sync skipped: no approved version to sync");
 };
 
+// The draft order carrying our tag for this quote's company, when its id isn't saved.
+const findOwnDraft = async (admin: AdminApiContext, quote: { id: string; companyId: string; companyLocationId: string }) => {
+  const found = await drafts.findDraftOrdersByTag(admin, quote.id);
+  const match = found.find(
+    (node) =>
+      node.purchasingEntity &&
+      "company" in node.purchasingEntity &&
+      node.purchasingEntity.company.id === quote.companyId &&
+      node.purchasingEntity.location.id === quote.companyLocationId,
+  );
+  return { found, match };
+};
+
 const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, version: VersionToSync, send?: SendRequest) => {
   const actor = system(quote.shop, "sync-draft-order");
   const shop = await db.shop.findUniqueOrThrow({ where: { id: quote.shop } });
@@ -201,14 +219,7 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, version
   let draftOrderId = quote.draftOrderId;
   let adopted = false;
   if (!draftOrderId) {
-    const found = await drafts.findDraftOrdersByTag(admin, quote.id);
-    const match = found.find(
-      (node) =>
-        node.purchasingEntity &&
-        "company" in node.purchasingEntity &&
-        node.purchasingEntity.company.id === quote.companyId &&
-        node.purchasingEntity.location.id === quote.companyLocationId,
-    );
+    const { found, match } = await findOwnDraft(admin, quote);
     if (found.length && !match) {
       // B-1: our tag on a draft order for another company: never adopt or overwrite it.
       const draftOrderIds = found.map((node) => node.id);
@@ -305,9 +316,9 @@ const measureSearchLag = (admin: AdminApiContext, quoteId: string) => {
 
 // The order is linked and managers are told now, not only when the webhook comes. A quote that is open again
 // (expired, then revised) is left to the webhook or the nightly reconcile, which mark it ORDERED.
-const keepPaidDraft = async (quote: { id: string; shop: string }, orderId: string | null) => {
+const keepPaidDraft = async (quote: { id: string; shop: string; draftOrderId: string | null }, orderId: string | null) => {
   await db.$transaction(async (tx) => {
-    const saved = await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "SYNCED" } });
+    const saved = await tx.quote.update({ where: { id: quote.id }, data: { syncStatus: "SYNCED", draftOrderId: quote.draftOrderId } });
     if (!orderId || saved.orderId || !CLOSED_DRAFT.includes(saved.status)) return;
     await tx.quote.update({ where: { id: quote.id }, data: { orderId } });
     await raise(tx, quote.shop, quote.id, { code: "ORDER_ON_CLOSED_QUOTE", data: { orderId, status: saved.status } });
