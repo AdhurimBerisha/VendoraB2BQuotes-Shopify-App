@@ -66,7 +66,7 @@ test("early retry throws SyncInFlight so pg-boss tries again later", async () =>
   await expect(runSyncDraftOrder(job, depsFor(shopify))).rejects.toBeInstanceOf(SyncInFlight);
 });
 
-test("uninstalled shop: no Shopify call, quote untouched", async () => {
+test("uninstalled shop: no Shopify call; the quote asks for a retry instead of staying QUEUED for good", async () => {
   const shopify = fakeShopify();
   let adminRequested = false;
   const quote = await queuedQuote(UNINSTALLED_SHOP);
@@ -84,5 +84,6 @@ test("uninstalled shop: no Shopify call, quote untouched", async () => {
   expect(adminRequested).toBe(false);
   expect(shopify.creates()).toBe(0);
   const saved = await db.quote.findUniqueOrThrow({ where: { id: quote.id } });
-  expect(saved.syncStatus).toBe("QUEUED");
+  expect(saved.syncStatus).toBe("NEEDS_ATTENTION");
+  expect(saved.attention).toMatchObject([{ code: "RETRIES_EXHAUSTED" }]);
 });

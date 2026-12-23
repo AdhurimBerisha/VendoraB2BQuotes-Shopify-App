@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import db from "../db.server";
 import { enqueue } from "../jobs/queue.server";
-import { testQuote, testShop } from "../test/factories";
+import { fakeShopify } from "../test/fake-shopify";
+import { staff, testQuote, testShop } from "../test/factories";
+import { submitQuote } from "./approval.server";
 import { notify } from "./notify.server";
 import { redactShop } from "./privacy.server";
 
@@ -76,4 +78,20 @@ test("a quote of another shop: nothing queued", async () => {
   await notify(db, SHOP, "approved", { kind: "user", userId: 5n }, { quoteId: quote.id });
   expect(enqueueMock).not.toHaveBeenCalled();
   await redactShop(other.id);
+});
+
+test("approvers couldn't be told: the submit is undone, and the next try submits and emails", async () => {
+  const quote = await testQuote(SHOP, { overrides: { status: "DRAFT" } });
+  const { admin } = fakeShopify({ variants: { "gid://shopify/ProductVariant/1": { price: "10.00" } } });
+  const rep = staff(SHOP, admin, "REP", 5n);
+  const status = async () => (await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).status;
+  enqueueMock.mockRejectedValueOnce(new Error("queue down"));
+
+  await expect(submitQuote(rep, quote.id)).rejects.toThrow("queue down");
+  expect(await status()).toBe("DRAFT");
+
+  enqueueMock.mockClear();
+  await submitQuote(rep, quote.id); // no limit for USD: needs approval
+  expect(await status()).toBe("PENDING_APPROVAL");
+  expect(enqueueMock.mock.calls.map(([, job]) => (job as { to: string }).to).sort()).toEqual(["manager@shop.test", "owner@shop.test"]);
 });

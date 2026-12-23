@@ -565,3 +565,15 @@ test("margin rule: a quote below the minimum margin waits for a manager", async 
     await saveApprovalRules(owner(), { ...DEFAULT_RULES, maxTotalByCurrency: { USD: 10000 } });
   }
 });
+
+test("Shopify's quantity breaks changed since editing: re-priced, user must review", async () => {
+  variants[VARIANT] = { price: "100.00", priceBreaks: [{ minimumQuantity: 2, price: "90.00" }] };
+  const id = await draftQuote();
+  variants[VARIANT] = { price: "100.00", priceBreaks: [{ minimumQuantity: 2, price: "95.00" }] };
+
+  await expect(submitQuote(rep(), id)).rejects.toMatchObject({ key: "quote.errors.pricesChanged" });
+  expect((await getQuote(SHOP, id)).currentVersion!.total.toFixed(2)).toBe("190.00");
+
+  await submitQuote(rep(), id); // unchanged since: goes through
+  expect((await getQuote(SHOP, id)).status).toBe("APPROVED");
+});

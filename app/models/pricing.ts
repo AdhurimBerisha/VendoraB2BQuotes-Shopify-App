@@ -85,7 +85,8 @@ const totals = (
   quoteDiscountPct: Money | null | undefined,
   currency: string,
 ): Totals => {
-  const listTotal = sum(lines.map((line) => roundMoney(line.catalogPrice.mul(line.quantity), currency)));
+  // Unit price rounded first, like lineTotal: a price with more decimals isn't a discount (or a markup).
+  const listTotal = sum(lines.map((line) => roundMoney(line.catalogPrice, currency).mul(line.quantity)));
   const subtotal = sum(lines.map((line) => lineTotal(line, currency)));
   const quoteDiscount = quoteDiscountOf(subtotal, quoteDiscountPct, currency);
   const total = subtotal.minus(quoteDiscount);

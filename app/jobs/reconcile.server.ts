@@ -65,7 +65,7 @@ const checkQuote = async (admin: AdminApiContext, shop: string, quote: OpenQuote
     }
     if (draft.status === "COMPLETED" && draft.order) {
       // Missed draft_orders/update on completion (same as onDraftUpdate).
-      await markOrdered(tx, actor, current, draft.order.id, "reconcile");
+      await markOrdered(tx, actor, current, { orderId: draft.order.id, note: draft.note2, via: "reconcile" });
       return "ordered";
     }
     // This state of the draft order was already seen (its webhook, our own sync, or an earlier run):

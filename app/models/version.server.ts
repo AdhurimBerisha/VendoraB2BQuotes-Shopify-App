@@ -292,6 +292,20 @@ const saveDraftLines = async (
   });
 };
 
+const breaksKey = (breaks: PriceBreak[]) =>
+  breaks
+    .map((priceBreak) => `${priceBreak.minimumQuantity}:${priceBreak.price.toString()}`)
+    .sort()
+    .join("|");
+
+// Shopify's quantity breaks changed since the line was saved (only when they set its price: no own
+// breaks, no override).
+const catalogBreaksChanged = (line: QuoteLine, price: VariantPrice) =>
+  !line.ownPriceBreaks &&
+  line.overridePrice === null &&
+  breaksKey(storedBreaks(line.priceBreaks)) !==
+    breaksKey(price.priceBreaks.map((priceBreak) => ({ ...priceBreak, price: D(priceBreak.price) })));
+
 // Before submit (and send, M2.6): re-check the current draft against Shopify. If catalog prices
 // moved, the lines are re-saved and the user must review them (quote.errors.pricesChanged).
 // If only line problems changed (product archived, stock), the lines are re-saved silently.
@@ -311,7 +325,7 @@ const refreshPrices = async (actor: StaffActor, quoteId: string) => {
   for (const line of version.lines) {
     if (!line.variantId) continue; // custom lines have no catalog price to drift
     const price = prices.get(line.variantId);
-    if (!price || !D(price.price).eq(line.catalogPrice)) pricesChanged = true;
+    if (!price || !D(price.price).eq(line.catalogPrice) || catalogBreaksChanged(line, price)) pricesChanged = true;
     else if (
       JSON.stringify(line.problems ?? []) !==
       JSON.stringify(lineProblems(price, line.quantity, quote.currencyCode))

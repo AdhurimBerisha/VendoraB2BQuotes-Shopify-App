@@ -94,17 +94,14 @@ const submitQuote = async (actor: StaffActor, quoteId: string) => {
     } else {
       await audit(tx, actor, quoteId, "quote.approved", { version: version.versionNumber, auto: true });
     }
+    if (needsApproval) {
+      // In the transaction: a pending quote whose approvers were never told would just wait.
+      const audience = firstLevel(reasons) === 1 ? "managers" : "owners";
+      await notify(tx, actor.shop, "approvalNeeded", { kind: audience, except: actor.userId }, { quoteId, actor: actor.name, reasons });
+    }
     return { needsApproval, reasons };
   });
   logger.info({ shop: actor.shop, quoteId, ...result }, "quote submitted");
-  if (result.needsApproval) {
-    const audience = firstLevel(result.reasons) === 1 ? "managers" : "owners";
-    await notify(db, actor.shop, "approvalNeeded", { kind: audience, except: actor.userId }, {
-      quoteId,
-      actor: actor.name,
-      reasons: result.reasons,
-    });
-  }
   return result;
 };
 
@@ -176,22 +173,22 @@ const decide = async (
       await tx.quoteVersion.update({ where: { id: quote.currentVersionId }, data: { lockedAt: null } });
       await audit(tx, actor, quoteId, "quote.rejected", { comment: trimmed });
     }
-    return { requestedBy: approval.requestedBy, level: approval.level, ownerReasons: escalate ? ownerReasons : null };
+    if (escalate) {
+      await notify(tx, actor.shop, "approvalNeeded", { kind: "owners", except: approval.requestedBy }, {
+        quoteId,
+        actor: actor.name,
+        reasons: ownerReasons,
+      });
+    } else {
+      await notify(tx, actor.shop, decision === "APPROVED" ? "approved" : "rejected", { kind: "user", userId: approval.requestedBy }, {
+        quoteId,
+        actor: actor.name,
+        comment: trimmed ?? undefined,
+      });
+    }
+    return { level: approval.level, escalated: escalate };
   });
-  logger.info({ shop: actor.shop, quoteId, decision, level: outcome.level, escalated: !!outcome.ownerReasons }, "approval decided");
-  if (outcome.ownerReasons) {
-    await notify(db, actor.shop, "approvalNeeded", { kind: "owners", except: outcome.requestedBy }, {
-      quoteId,
-      actor: actor.name,
-      reasons: outcome.ownerReasons,
-    });
-    return;
-  }
-  await notify(db, actor.shop, decision === "APPROVED" ? "approved" : "rejected", { kind: "user", userId: outcome.requestedBy }, {
-    quoteId,
-    actor: actor.name,
-    comment: trimmed ?? undefined,
-  });
+  logger.info({ shop: actor.shop, quoteId, decision, level: outcome.level, escalated: outcome.escalated }, "approval decided");
 };
 
 // Settings → Approval rules.

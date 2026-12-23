@@ -184,6 +184,7 @@ const fakeShopify = ({
             id: draft.id,
             status: draft.status ?? (draft.invoiceSentAt ? "INVOICE_SENT" : "OPEN"),
             updatedAt: draft.updatedAt,
+            note2: draft.input.note ?? null,
             order: draft.orderId ? { id: draft.orderId } : null,
             lineItems: {
               nodes: (draft.lines ?? inputLines).map((line) => ({

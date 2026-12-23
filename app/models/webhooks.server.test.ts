@@ -324,3 +324,31 @@ test("draft_orders/create ignores consumer drafts, our own drafts, and shops wit
 
   expect(await db.quote.count({ where: { shop: SHOP } })).toBe(before);
 });
+
+test("the order id comes in a second delivery with the same time: ORDERED, and a repeat changes nothing", async () => {
+  const { quote, draftNumber } = await sentQuote();
+  await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, draftPayload(draftNumber, { status: "completed" }));
+  expect((await load(quote.id)).status).toBe("SENT");
+
+  const paid = draftPayload(draftNumber, { status: "completed", order_id: 91 });
+  await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, paid);
+  await processWebhook("DRAFT_ORDERS_UPDATE", SHOP, paid);
+
+  expect(await load(quote.id)).toMatchObject({ status: "ORDERED", orderId: "gid://shopify/Order/91" });
+  expect(await db.auditEvent.count({ where: { quoteId: quote.id, action: "quote.ordered" } })).toBe(1);
+});
+
+test("a product webhook that fails at the email flags nothing; its retry flags the quotes and tells managers", async () => {
+  const quote = await testQuote(SHOP, { overrides: { status: "DRAFT" } });
+  await db.quoteLine.updateMany({ where: { versionId: quote.currentVersionId! }, data: { productId: "gid://shopify/Product/79" } });
+  vi.mocked(enqueue).mockClear();
+  vi.mocked(enqueue).mockRejectedValueOnce(new Error("queue down"));
+
+  await expect(processWebhook("PRODUCTS_DELETE", SHOP, { id: 79 })).rejects.toThrow("queue down");
+  expect((await load(quote.id)).attention).toBeNull();
+
+  vi.mocked(enqueue).mockClear();
+  await processWebhook("PRODUCTS_DELETE", SHOP, { id: 79 });
+  expect(codes((await load(quote.id)).attention)).toEqual(["PRODUCT_DELETED"]);
+  expect(emails()).toEqual([expect.objectContaining({ type: "needsAttention" })]);
+});

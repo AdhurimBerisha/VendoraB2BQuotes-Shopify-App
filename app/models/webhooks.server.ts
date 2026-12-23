@@ -1,6 +1,7 @@
 import { logger } from "../lib/logger.server";
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
+import { getBoss } from "../jobs/queue.server";
 import { unauthenticated } from "../shopify.server";
 import { addDraftTags, getSubmittedDraft, quoteTag } from "../shopify/draft-orders.server";
 import { getCompanyLocation } from "../shopify/companies.server";
@@ -19,6 +20,7 @@ type DraftOrderPayload = {
   status: "open" | "invoice_sent" | "completed";
   order_id: number | null;
   updated_at: string;
+  note?: string | null;
   line_items: { variant_id: number | null; title: string; quantity: number }[];
 };
 type ProductPayload = { id: number; status?: string };
@@ -31,18 +33,33 @@ const ORDERABLE: readonly string[] = TRANSITIONS.order;
 const gid = (type: string, id: number) => `gid://shopify/${type}/${id}`;
 const webhookActor = (shop: string, topic: string): WebhookActor => ({ type: "WEBHOOK", shop, reason: topic });
 
+// The version the draft order held when it was paid, from the note every sync writes ("Vendora Q-1001 v2",
+// draftOrderInput): syncedVersionId is behind when Shopify took a sync whose answer we never got.
+// Without that note (edited, or an imported draft order): the synced version.
+const paidVersionId = async (
+  tx: Prisma.TransactionClient,
+  quote: { id: string; syncedVersionId: string | null },
+  note: string | null | undefined,
+) => {
+  const versionNumber = /^Vendora \S+ v(\d{1,6})$/m.exec(note ?? "")?.[1];
+  const version = versionNumber
+    ? await tx.quoteVersion.findFirst({ where: { quoteId: quote.id, versionNumber: Number(versionNumber) }, select: { id: true } })
+    : null;
+  return version?.id ?? quote.syncedVersionId;
+};
+
 // Scenario 1: the quote's draft order was completed in Shopify. With a revision open, what was paid is
-// the synced (last sent) version, so it is the current one again; the unapproved revision stays in history.
+// the version in the draft order, so it is the current one again; the unapproved revision stays in history.
 const markOrdered = async (
   tx: Prisma.TransactionClient,
   actor: WebhookActor | SystemActor,
   quote: { id: string; shop: string; status: string; currentVersionId: string | null; syncedVersionId: string | null; assignedToUserId: bigint | null },
-  orderId: string,
-  via?: string,
+  { orderId, note, via }: { orderId: string; note?: string | null; via?: string },
 ) => {
   await transition(tx, quote.shop, quote.id, "order", "ORDERED", { orderId });
-  if (quote.syncedVersionId && quote.syncedVersionId !== quote.currentVersionId) {
-    await tx.quote.update({ where: { id: quote.id }, data: { currentVersionId: quote.syncedVersionId } });
+  const paidId = await paidVersionId(tx, quote, note);
+  if (paidId && (paidId !== quote.currentVersionId || paidId !== quote.syncedVersionId)) {
+    await tx.quote.update({ where: { id: quote.id }, data: { currentVersionId: paidId, syncedVersionId: paidId } });
   }
   // A sync that failed because the draft order was already paid is no problem any more.
   await clearAttention(tx, quote.shop, quote.id, ["SYNC_FAILED", "RETRIES_EXHAUSTED", "INVOICE_FAILED"]);
@@ -91,18 +108,21 @@ const onDraftUpdate = async (shop: string, payload: DraftOrderPayload) => {
       include: { versions: { include: { lines: true } } },
     });
     if (!quote) return; // not ours
-    // Scenario 6: a duplicate, an out-of-order delivery, or our own change.
-    if (quote.shopifyUpdatedAt && updatedAt <= quote.shopifyUpdatedAt) {
+    // Scenario 6: a duplicate, an out-of-order delivery, or our own change. A payment is never old news:
+    // the order id can come in a second delivery with the same time, and handling it twice changes nothing.
+    const paid = payload.status === "completed" && payload.order_id !== null;
+    const newer = !quote.shopifyUpdatedAt || updatedAt > quote.shopifyUpdatedAt;
+    if (!newer && !paid) {
       logger.info({ quoteId: quote.id }, "draft order webhook ignored (not newer)");
       return;
     }
-    await tx.quote.update({ where: { id: quote.id }, data: { shopifyUpdatedAt: updatedAt } });
+    if (newer) await tx.quote.update({ where: { id: quote.id }, data: { shopifyUpdatedAt: updatedAt } });
 
     if (payload.status === "completed" && payload.order_id) {
       // Scenario 1: Shopify completes a draft order only once.
       const orderId = gid("Order", payload.order_id);
       if (ORDERABLE.includes(quote.status)) {
-        await markOrdered(tx, actor, quote, orderId);
+        await markOrdered(tx, actor, quote, { orderId, note: payload.note });
       } else if (quote.status !== "ORDERED" && quote.orderId !== orderId) {
         // e.g. the buyer paid just before the quote was cancelled: keep the order, tell a human.
         await tx.quote.update({ where: { id: quote.id }, data: { orderId } });
@@ -220,24 +240,32 @@ const onProductGone = async (
   const lines = await db.quoteLine.findMany({
     where: { productId, version: { currentOf: { is: { shop, status: { in: ACTIVE } } } } },
     include: { version: { select: { quoteId: true } } },
+    orderBy: { version: { quoteId: "asc" } },
   });
   // Quotes that needed no attention before: one email for all of them, not one per quote.
   const newlyFlagged = new Set<string>();
-  for (const line of lines) {
-    const problems = new Set([...problemsOf(line), code]);
-    await db.$transaction(async (tx) => {
-      await tx.quoteLine.update({ where: { id: line.id }, data: { problems: [...problems] } });
-      const item = { code, data: { productId, title: line.titleSnapshot } };
-      if (await raise(tx, shop, line.version.quoteId, item, { quiet: true })) newlyFlagged.add(line.version.quoteId);
-    });
-  }
-  const [firstQuoteId] = newlyFlagged;
-  if (newlyFlagged.size === 1) {
-    await notify(db, shop, "needsAttention", { kind: "managers" }, { quoteId: firstQuoteId });
-  } else if (firstQuoteId) {
-    const product = lines[0]?.titleSnapshot ?? "";
-    await notify(db, shop, "productInactive", { kind: "managers" }, { quoteId: firstQuoteId, count: newlyFlagged.size, product });
-  }
+  await getBoss(); // start pg-boss outside the transaction (see enqueue)
+  // All or nothing, email included: a retry after a failure halfway finds the same quotes still unflagged,
+  // or it would think managers were already told.
+  // ponytail: holds those quotes' row locks for the whole loop; batch it if a product is on hundreds of open quotes.
+  await db.$transaction(
+    async (tx) => {
+      for (const line of lines) {
+        const problems = new Set([...problemsOf(line), code]);
+        await tx.quoteLine.updateMany({ where: { id: line.id }, data: { problems: [...problems] } }); // 0 rows: lines saved again meanwhile
+        const item = { code, data: { productId, title: line.titleSnapshot } };
+        if (await raise(tx, shop, line.version.quoteId, item, { quiet: true })) newlyFlagged.add(line.version.quoteId);
+      }
+      const [firstQuoteId] = newlyFlagged;
+      if (newlyFlagged.size === 1) {
+        await notify(tx, shop, "needsAttention", { kind: "managers" }, { quoteId: firstQuoteId });
+      } else if (firstQuoteId) {
+        const product = lines[0]?.titleSnapshot ?? "";
+        await notify(tx, shop, "productInactive", { kind: "managers" }, { quoteId: firstQuoteId, count: newlyFlagged.size, product });
+      }
+    },
+    { timeout: 60_000 },
+  );
   logger.info({ shop, productId, code, lines: lines.length, emailedFor: newlyFlagged.size }, "product lines flagged");
 };
 

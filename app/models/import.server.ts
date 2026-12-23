@@ -284,16 +284,18 @@ const commitImport = async (actor: StaffActor, importId: string, mode: "append" 
     }
     // Prices again from Shopify, optimistic lock, locked-version check: all in saveDraftLines.
     await saveDraftLines(actor, quote.id, quote.lockVersion, lines, version.quoteDiscountPct);
-    await db.$transaction(async (tx) => {
-      await tx.import.update({ where: { id: imp.id }, data: { lines: Prisma.DbNull } });
-      await audit(tx, actor, quote.id, "import.committed", { importId: imp.id, lines: incoming.length, mode });
-    });
-    logger.info({ shop: actor.shop, importId: imp.id, lines: incoming.length, mode }, "import committed");
-    return quote.id;
   } catch (error) {
     await db.import.update({ where: { id: imp.id }, data: { status: "READY" } }); // let them try again
     throw error;
   }
+  // Outside the try: the lines are saved, so a failure here must not offer the import again (append adds twice).
+  const lines = (imp.lines as ImportLine[] | null)?.length ?? 0;
+  await db.$transaction(async (tx) => {
+    await tx.import.update({ where: { id: imp.id }, data: { lines: Prisma.DbNull } });
+    await audit(tx, actor, imp.quoteId, "import.committed", { importId: imp.id, lines, mode });
+  });
+  logger.info({ shop: actor.shop, importId: imp.id, lines, mode }, "import committed");
+  return imp.quoteId;
 };
 
 const reportToCsv = (report: ImportReport) =>

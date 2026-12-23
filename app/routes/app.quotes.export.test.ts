@@ -103,3 +103,15 @@ test("M12.4: line type and whether the buyer's total includes the line", async (
     ["OPTIONAL", "no"],
   ]);
 });
+
+test("M12.3: the unit price is the reached price break, so it matches the line total", async () => {
+  const quote = await testQuote(SHOP);
+  await db.quoteLine.updateMany({
+    where: { versionId: quote.currentVersionId! },
+    data: { priceBreaks: [{ minimumQuantity: 2, price: "8" }], lineTotal: 16 },
+  });
+
+  const row = (await exportRows("?lines=1")).find((item) => item.quoteId === quote.id);
+
+  expect(row).toMatchObject({ quantity: "2", unitPrice: "8.00", lineTotal: "16.00" });
+});
