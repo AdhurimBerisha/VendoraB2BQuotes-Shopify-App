@@ -50,6 +50,7 @@ const manageData = (
       defaultExpiryDays: shop?.defaultExpiryDays ?? 30,
       followUpNotViewedDays: shop?.followUpNotViewedDays ?? null,
       followUpNotOrderedDays: shop?.followUpNotOrderedDays ?? null,
+      buyerReminderDays: shop?.buyerReminderDays ?? null,
       reserveInventory: shop?.reserveInventory ?? false,
       importSubmittedDrafts: shop?.importSubmittedDrafts ?? false,
       notifyEmails: shop?.notifyEmails.join(", ") ?? "",
@@ -276,6 +277,15 @@ function GeneralSection({ general }: { general: ManageData["general"] }) {
               step={1}
             ></s-number-field>
           </s-grid>
+          <s-number-field
+            label={t("settings.general.buyerReminderDays")}
+            details={t("settings.general.buyerReminderHelp")}
+            name="buyerReminderDays"
+            value={general.buyerReminderDays === null ? "" : String(general.buyerReminderDays)}
+            min={1}
+            max={30}
+            step={1}
+          ></s-number-field>
           <s-switch
             label={t("settings.general.reserveInventory")}
             details={t("settings.general.reserveInventoryHelp")}

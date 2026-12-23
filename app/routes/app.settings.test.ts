@@ -56,3 +56,15 @@ test("General: a number typed lower than the counter is still refused", async ()
 
   expect(result).toMatchObject({ ok: false, error: { key: "settings.errors.numberTooLow" } });
 });
+
+test("General: the buyer reminder is saved; empty turns it off; over 30 days is refused", async () => {
+  const saved = async () => (await db.shop.findUniqueOrThrow({ where: { id: SHOP } })).buyerReminderDays;
+  const number = { nextQuoteNumber: "1", loadedNextQuoteNumber: "1" };
+
+  await general({ ...number, buyerReminderDays: "3" });
+  expect(await saved()).toBe(3);
+  expect(await general({ ...number, buyerReminderDays: "31" })).toMatchObject({ ok: false });
+  expect(await saved()).toBe(3);
+  await general({ ...number, buyerReminderDays: "" });
+  expect(await saved()).toBeNull();
+});

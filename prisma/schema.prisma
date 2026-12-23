@@ -185,6 +185,7 @@ model Shop {
   defaultExpiryDays      Int       @default(30)
   followUpNotViewedDays  Int? // M10.3: email the rep when a SENT quote is not opened after N shop-local days; null = off
   followUpNotOrderedDays Int? // M10.3: … opened but not ordered N days after the first view; null = off
+  buyerReminderDays      Int? // M13.1: remind the buyer N shop-local days before a SENT quote expires; null = off
   approvalRules          Json      @default("{\"maxDiscountPct\":15,\"maxTotalByCurrency\":{},\"alwaysRequire\":false,\"requireDifferentApprover\":true}")
   reserveInventory       Boolean   @default(false)
   importSubmittedDrafts  Boolean   @default(false) // M3.5: company draft orders made outside Vendora become quotes

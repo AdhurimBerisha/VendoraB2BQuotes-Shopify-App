@@ -202,6 +202,19 @@ test("no checkout link unless the quote is SENT", async () => {
   expect(result.data.quote?.invoiceUrl).toBeNull();
 });
 
+test("M13.1: the link follows the quote's expiry date, not the date when it was sent", async () => {
+  const day = 86_400_000;
+  const quote = await testQuote(SHOP_A, { overrides: { status: "SENT", expiresAt: new Date(Date.now() - 8 * day) } });
+  const token = tokenFor(SHOP_A, quote.id);
+  expect(await statusOf(get(token))).toBe(404);
+
+  await db.quote.update({ where: { id: quote.id }, data: { expiresAt: new Date(Date.now() + 30 * day) } }); // extended
+  expect(await statusOf(get(token))).toBe(200);
+
+  await db.quote.update({ where: { id: quote.id }, data: { expiresAt: new Date(Date.now() - 6 * day) } }); // still readable
+  expect(await statusOf(get(token))).toBe(200);
+});
+
 test("a token for shop A with shop B's quote id → 404 (scenario 4)", async () => {
   const quoteOfB = await testQuote(SHOP_B);
   expect(await statusOf(get(tokenFor(SHOP_A, quoteOfB.id)))).toBe(404);

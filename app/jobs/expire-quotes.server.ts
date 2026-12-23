@@ -4,6 +4,7 @@ import { audit } from "../models/audit.server";
 import { notify } from "../models/notify.server";
 import { expireQuote } from "../models/quote.server";
 import { localDateString } from "../lib/dates";
+import { queueBuyerReminders } from "./buyer-reminder.server";
 
 const OPEN = ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"];
 const BATCH = 200;
@@ -69,7 +70,10 @@ const runExpireQuotes = async (now = new Date()) => {
     reminded++;
   }
 
-  logger.info({ shops: shops.length, expired, failed, reminded }, "expire-quotes done");
+  // 3. Buyers (M13.1), for shops that turned it on.
+  const buyerReminders = await queueBuyerReminders(now);
+
+  logger.info({ shops: shops.length, expired, failed, reminded, buyerReminders }, "expire-quotes done");
 };
 
 export { runExpireQuotes };

@@ -1,4 +1,5 @@
 import { logger } from "../lib/logger.server";
+import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import type { Prisma } from "@prisma/client";
 import db from "../db.server";
 import { getBoss } from "../jobs/queue.server";
@@ -44,6 +45,24 @@ const addMessage = async (tx: Tx, actor: StaffActor | CustomerActor, quoteId: st
   if (audited) await audit(tx, actor, quoteId, "quote.message", { author: staff ? "STAFF" : "BUYER" });
 };
 
+// Where and how to write to a quote's buyer through Shopify's invoice email: the contact's address, the
+// quote's label and its link. null = the contact has no email address.
+const buyerEmail = async (
+  admin: AdminApiContext,
+  quote: { id: string; shop: string; number: number; companyContactId: string; currentVersion: { versionNumber: number } | null },
+) => {
+  const contact = await getContact(admin, quote.companyContactId);
+  const to = contact?.customer?.defaultEmailAddress?.emailAddress;
+  if (!to) return null;
+  const shop = await db.shop.findUniqueOrThrow({ where: { id: quote.shop } });
+  const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
+    shop: quote.shop,
+    quoteId: quote.id,
+    version: quote.currentVersion?.versionNumber ?? 1,
+  });
+  return { to, label: `${shop.quotePrefix}${quote.number}`, link };
+};
+
 // Saved first; then Shopify's invoice email tells the buyer (from the store's sender, with the
 // quote link to reply). Returns why the email failed (an i18n key under quote.messages), if it did:
 // the message stays saved either way.
@@ -63,17 +82,9 @@ const postStaffMessage = async (
   await db.$transaction((tx) => addMessage(tx, actor, quote.id, text));
 
   try {
-    const contact = await getContact(actor.admin, quote.companyContactId);
-    const to = contact?.customer?.defaultEmailAddress?.emailAddress;
-    if (!to) return { emailError: "emailNoAddress" };
-    const shop = await db.shop.findUniqueOrThrow({ where: { id: actor.shop } });
-    const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
-      shop: actor.shop,
-      quoteId: quote.id,
-      version: quote.currentVersion?.versionNumber ?? 1,
-      expiresAt: quote.expiresAt,
-    });
-    const label = `${shop.quotePrefix}${quote.number}`;
+    const buyer = await buyerEmail(actor.admin, quote);
+    if (!buyer) return { emailError: "emailNoAddress" };
+    const { to, label, link } = buyer;
     // ponytail: English only until a second language exists; then the contact's customer locale.
     const { t } = createI18n("en");
     await sendInvoice(actor.admin, quote.draftOrderId, {
@@ -110,4 +121,4 @@ const postBuyerMessage = async (
   logger.info({ shop: actor.shop, quoteId: quote.id }, "buyer message posted");
 };
 
-export { addMessage, listMessages, postBuyerMessage, postStaffMessage };
+export { addMessage, buyerEmail, listMessages, postBuyerMessage, postStaffMessage };

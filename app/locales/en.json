@@ -345,7 +345,9 @@
       "closed": "Messages can be written while the quote is sent and waiting for the buyer.",
       "rateLimited": "Too many messages. Wait a while, then try again.",
       "emailSubject": "Message about quote {{label}}",
-      "emailReply": "View the quote and reply"
+      "emailReply": "View the quote and reply",
+      "reminderSubject": "Quote {{label}} expires on {{date}}",
+      "reminderBody": "Your quote {{label}} is valid until {{date}}. After that the prices may change."
     },
     "history": {
       "title": "History",
@@ -406,6 +408,8 @@
       "expiry_reminded": "sent the expiry reminder",
       "viewed": "opened the quote",
       "follow_up": "sent a follow-up reminder",
+      "buyer_reminded": "reminded the buyer that the quote expires soon",
+      "buyer_reminder_failed": "the reminder email to the buyer failed",
       "declined": "the buyer declined the quote",
       "changes_requested": "the buyer asked for changes",
       "po_number_set": "set the PO number",
@@ -516,6 +520,7 @@
       "send-email": "Email",
       "expire-quotes": "Expire quotes",
       "follow-ups": "Follow-up reminders",
+      "buyer-reminder": "Buyer expiry reminder",
       "reconcile-all": "Nightly check (all shops)",
       "reconcile": "Nightly check with Shopify"
     }
@@ -716,6 +721,8 @@
       "followUpNotViewedDays": "Remind the rep when a sent quote isn't opened after (days)",
       "followUpNotOrderedDays": "Remind the rep when an opened quote isn't ordered after (days)",
       "followUpHelp": "Empty = off. Counted in the shop's time zone; once per send.",
+      "buyerReminderDays": "Remind the buyer before a sent quote expires (days)",
+      "buyerReminderHelp": "Empty = off. The buyer gets one email from your store per expiry date, during the day in the shop's time zone.",
       "reserveInventory": "Reserve stock while a quote is open",
       "reserveInventoryHelp": "Draft orders hold the items until the quote expires.",
       "importSubmittedDrafts": "Turn company draft orders into quotes",
