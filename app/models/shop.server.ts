@@ -140,11 +140,12 @@ const isInstalled = async (shop: string) => {
   return record !== null && record.uninstalledAt === null;
 };
 
-// M10.3 follow-up days: an empty field is off (null).
-const optionalDays = z.preprocess(
-  (value) => (value === null || String(value).trim() === "" ? null : value),
-  z.coerce.number().int().min(1).max(90).nullable(),
-);
+// Reminder days (M10.3, M13.1): an empty field is off (null).
+const optionalDays = (max: number) =>
+  z.preprocess(
+    (value) => (value === null || String(value).trim() === "" ? null : value),
+    z.coerce.number().int().min(1).max(max).nullable(),
+  );
 
 // Settings → General. Emails come as one comma-separated field.
 const generalSettingsSchema = z.object({
@@ -152,8 +153,9 @@ const generalSettingsSchema = z.object({
   // null = left as the page showed it: quotes made since then moved it on, keep that (not "too low").
   nextQuoteNumber: z.coerce.number().int().min(1).max(99_999_999).nullable(),
   defaultExpiryDays: z.coerce.number().int().min(1).max(365),
-  followUpNotViewedDays: optionalDays,
-  followUpNotOrderedDays: optionalDays,
+  followUpNotViewedDays: optionalDays(90),
+  followUpNotOrderedDays: optionalDays(90),
+  buyerReminderDays: optionalDays(30),
   reserveInventory: z.boolean(),
   importSubmittedDrafts: z.boolean(),
   notifyEmails: z.array(z.email()).max(20),
@@ -167,6 +169,7 @@ const generalSettingsFromForm = (form: FormData): GeneralSettings =>
     defaultExpiryDays: form.get("defaultExpiryDays"),
     followUpNotViewedDays: form.get("followUpNotViewedDays"),
     followUpNotOrderedDays: form.get("followUpNotOrderedDays"),
+    buyerReminderDays: form.get("buyerReminderDays"),
     reserveInventory: form.get("reserveInventory") === "on",
     importSubmittedDrafts: form.get("importSubmittedDrafts") === "on",
     notifyEmails: String(form.get("notifyEmails") ?? "")

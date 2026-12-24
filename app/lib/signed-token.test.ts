@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { quoteLink, signQuoteToken, verifyQuoteToken } from "./signed-token.server";
+import { isLinkOpen, quoteLink, signQuoteToken, verifyQuoteToken } from "./signed-token.server";
 
 const payload = { shop: "a.myshopify.com", quoteId: "q1", version: 2, exp: Date.now() + 60_000 };
 
@@ -50,14 +50,15 @@ test("a signed non-object payload is rejected", () => {
   expect(verifyQuoteToken(`${body}.${sig}`)).toBeNull();
 });
 
-test("link expiry: quote expiry + 7 days, at most 120 days", () => {
+test("link: signed for 120 days; open until the quote's expiry + 7 days", () => {
   const now = Date.UTC(2026, 0, 1);
   const day = 86_400_000;
   const expOf = (link: string) => verifyQuoteToken(link.split("/q/")[1], now)?.exp;
   const base = { shop: "a.myshopify.com", quoteId: "q1", version: 1 };
 
-  expect(expOf(quoteLink("https://app.test/", { ...base, expiresAt: new Date(now + 30 * day) }, now))).toBe(now + 37 * day);
-  expect(expOf(quoteLink("https://app.test", { ...base, expiresAt: new Date(now + 200 * day) }, now))).toBe(now + 120 * day);
-  expect(expOf(quoteLink("https://app.test", { ...base, expiresAt: null }, now))).toBe(now + 120 * day);
-  expect(quoteLink("https://app.test/", { ...base, expiresAt: null }, now)).toMatch(/^https:\/\/app\.test\/q\/[^/]+$/);
+  expect(expOf(quoteLink("https://app.test/", base, now))).toBe(now + 120 * day);
+  expect(isLinkOpen(new Date(now - 7 * day + 1), now)).toBe(true);
+  expect(isLinkOpen(new Date(now - 7 * day), now)).toBe(false);
+  expect(isLinkOpen(null, now)).toBe(true);
+  expect(quoteLink("https://app.test/", base, now)).toMatch(/^https:\/\/app\.test\/q\/[^/]+$/);
 });

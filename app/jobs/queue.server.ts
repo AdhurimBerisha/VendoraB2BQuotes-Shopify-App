@@ -18,6 +18,7 @@ const QUEUES = {
   // Scheduled hourly; a failed run is simply retried by the next one.
   "expire-quotes": { retryLimit: 2, retryDelay: 300, expireInSeconds: 1800 },
   "follow-ups": { retryLimit: 2, retryDelay: 300, expireInSeconds: 1800 }, // M10.3
+  "buyer-reminder": { retryLimit: 3, retryDelay: 300, retryBackoff: true }, // M13.1, queued by expire-quotes
   privacy: { retryLimit: 10, retryDelay: 60, retryBackoff: true, retryDelayMax: 21600 },
   // Nightly (M4.3): reconcile-all fans out one reconcile job per shop; a missed night is caught the next.
   "reconcile-all": { retryLimit: 2, retryDelay: 300, expireInSeconds: 600 },

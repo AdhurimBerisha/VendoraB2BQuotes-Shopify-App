@@ -5,7 +5,7 @@ import { getBoss } from "../jobs/queue.server";
 import { ConflictError, UserError } from "../lib/errors";
 import { getDraftOrder } from "../shopify/draft-orders.server";
 import { clientIp, rateLimit } from "../lib/rate-limit.server";
-import { verifyQuoteToken } from "../lib/signed-token.server";
+import { isLinkOpen, verifyQuoteToken } from "../lib/signed-token.server";
 import { unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
 import { audit } from "./audit.server";
@@ -53,7 +53,7 @@ const findPublicQuote = async (request: Request, token: string) => {
     db.shop.findUnique({ where: { id: payload.shop } }),
   ]);
   const version = quote?.versions[0];
-  if (!quote || !version || !shop || shop.uninstalledAt) {
+  if (!quote || !version || !shop || shop.uninstalledAt || !isLinkOpen(quote.expiresAt)) {
     logger.info({ shop: payload.shop, quoteId: payload.quoteId, version: payload.version }, "public quote not found");
     throw notFound();
   }

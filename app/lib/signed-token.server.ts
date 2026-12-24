@@ -40,17 +40,19 @@ const verifyQuoteToken = (token: string, now = Date.now()): QuoteTokenPayload | 
   }
 };
 
-// Link for a sent version: valid until the quote expires + 7 days to read it, at most 120 days.
+// A quote's link still opens for 7 days after the quote expires. Checked against the quote's date now,
+// not the date when the link was sent: extending the quote keeps the buyer's link working (M13.1).
+const isLinkOpen = (expiresAt: Date | null, now = Date.now()) => !expiresAt || expiresAt.getTime() + 7 * DAY_MS > now;
+
+// Link for a sent version, signed for 120 days; isLinkOpen usually closes it earlier.
 const quoteLink = (
   appUrl: string,
-  quote: { shop: string; quoteId: string; version: number; expiresAt: Date | null },
+  quote: { shop: string; quoteId: string; version: number },
   now = Date.now(),
 ) => {
-  const max = now + 120 * DAY_MS;
-  const exp = Math.min(max, (quote.expiresAt?.getTime() ?? max) + 7 * DAY_MS);
-  const token = signQuoteToken({ shop: quote.shop, quoteId: quote.quoteId, version: quote.version, exp });
+  const token = signQuoteToken({ ...quote, exp: now + 120 * DAY_MS });
   return `${appUrl.replace(/\/$/, "")}/q/${token}`;
 };
 
-export { quoteLink, signQuoteToken, verifyQuoteToken };
+export { isLinkOpen, quoteLink, signQuoteToken, verifyQuoteToken };
 export type { QuoteTokenPayload };

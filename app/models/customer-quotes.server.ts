@@ -1,7 +1,7 @@
 import { logger } from "../lib/logger.server";
 import db from "../db.server";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
-import { quoteLink } from "../lib/signed-token.server";
+import { isLinkOpen, quoteLink } from "../lib/signed-token.server";
 import { getBoss } from "../jobs/queue.server";
 import { companyIdsForCustomer } from "../shopify/companies.server";
 import { authenticate, unauthenticated } from "../shopify.server";
@@ -24,7 +24,6 @@ const PREPARING = ["DRAFT", "PENDING_APPROVAL", "APPROVED"];
 const BUYER_SOURCES = ["storefront", "storefront_button", "customer_again"]; // quote.created `source` (quote-request.server.ts)
 const PAGE = 20;
 type CustomerView = keyof typeof VIEWS;
-const DAY_MS = 86_400_000;
 
 type CustomerQuote = {
   id: string;
@@ -117,12 +116,11 @@ const listCustomerQuotes = async (
   const now = Date.now();
   const list = quotes.map((quote) => {
     // The signed link stops working 7 days after expiry (M3.2); don't offer a dead link.
-    const linkAlive = !quote.expiresAt || quote.expiresAt.getTime() + 7 * DAY_MS > now;
+    const linkAlive = isLinkOpen(quote.expiresAt, now);
     const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
       shop,
       quoteId: quote.id,
       version: quote.currentVersion?.versionNumber ?? 1,
-      expiresAt: quote.expiresAt,
     });
     // M12.4: with optional or alternative lines, Accept opens the quote page, where the buyer chooses.
     const hasChoices = !!quote.currentVersion?.lines.length;

@@ -85,6 +85,9 @@ const localDateString = (date: Date, timeZone: string) => {
 const localDaysBetween = (from: Date, to: Date, timeZone: string) =>
   Math.round((Date.parse(localDateString(to, timeZone)) - Date.parse(localDateString(from, timeZone))) / 86_400_000);
 
+// The hour (0–23) on the shop's clock.
+const localHour = (date: Date, timeZone: string) => zonedParts(date, timeZone).hour;
+
 const formatDateTime = (date: Date, locale: string, timeZone: string) =>
   new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone }).format(date);
 
@@ -98,6 +101,7 @@ export {
   formatDateTime,
   localDateString,
   localDaysBetween,
+  localHour,
   startOfMonthInTz,
   zonedToUtc,
 };

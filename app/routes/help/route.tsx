@@ -163,6 +163,11 @@ export default function Help() {
               change it on the quote or in <Ui>Settings → General</Ui>. <Ui>Settings → Branding</Ui> sets the logo,
               terms and footer of the quote PDFs.
             </p>
+            <p>
+              To remind the buyer too, fill in <Ui>Remind the buyer before a sent quote expires (days)</Ui> in{" "}
+              <Ui>Settings → General</Ui>. They get one email from your store with the quote link. If you extend a sent
+              quote, the link they already have keeps working.
+            </p>
           </Section>
 
           <Section id="csv">

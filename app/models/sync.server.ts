@@ -396,7 +396,6 @@ const runSendInvoice = async (admin: AdminApiContext, job: SendInvoiceJob) => {
     shop: job.shop,
     quoteId: quote.id,
     version: quote.currentVersion?.versionNumber ?? 1,
-    expiresAt: quote.expiresAt,
   });
   // ponytail: English only until a second language exists; then use the contact's customer locale.
   const { t } = createI18n("en");
