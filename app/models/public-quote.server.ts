@@ -66,8 +66,9 @@ const findPublicQuote = async (request: Request, token: string) => {
 
 type ViewSource = "page" | "pdf" | "account";
 
-// M10.3: at most one "viewed" event per quote per hour (so "Viewed 4×" means something), and the
-// rep's email at most once a day. Whoever opens it acts for the quote's contact.
+// M10.3: at most one "viewed" event per version per hour (so "Viewed 4×" means something, and a revision
+// opened right after the old version still counts as opened), and the rep's email at most once a day per
+// quote. Whoever opens it acts for the quote's contact.
 const recordView = async (
   quote: { id: string; shop: string; status: string; contactCustomerId: string | null; assignedToUserId: bigint | null },
   version: number,
@@ -76,15 +77,16 @@ const recordView = async (
   // Only a quote waiting for the buyer: reopening an ordered or closed one isn't news for the rep.
   if (quote.status !== "SENT") return;
   const now = Date.now();
-  const last = await db.auditEvent.findFirst({
+  const today = await db.auditEvent.findMany({
     where: { shop: quote.shop, quoteId: quote.id, action: "quote.viewed", createdAt: { gte: new Date(now - DAY_MS) } },
-    orderBy: { createdAt: "desc" },
-    select: { createdAt: true },
+    select: { createdAt: true, data: true },
   });
-  if (last && now - last.createdAt.getTime() < HOUR_MS) return;
+  const viewed = (event: (typeof today)[number]) =>
+    now - event.createdAt.getTime() < HOUR_MS && (event.data as { version?: number } | null)?.version === version;
+  if (today.some(viewed)) return;
   const actor = { type: "CUSTOMER" as const, shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
   await audit(db, actor, quote.id, "quote.viewed", { version, source });
-  if (!last) await notify(db, quote.shop, "quoteViewed", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
+  if (today.length === 0) await notify(db, quote.shop, "quoteViewed", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id });
 };
 
 type PublicQuote = Awaited<ReturnType<typeof findPublicQuote>>;

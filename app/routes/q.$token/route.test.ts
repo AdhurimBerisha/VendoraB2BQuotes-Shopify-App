@@ -5,7 +5,7 @@ import { enqueue } from "../../jobs/queue.server";
 import { signQuoteToken } from "../../lib/signed-token.server";
 import { redactShop } from "../../models/privacy.server";
 import { recordView } from "../../models/public-quote.server";
-import { testQuote, testShop } from "../../test/factories";
+import { recordSent, testQuote, testShop } from "../../test/factories";
 import { action, loader } from "./route";
 
 vi.mock("../../jobs/queue.server", () => ({ enqueue: vi.fn(async () => "job-id"), getBoss: vi.fn(async () => ({})) }));
@@ -106,6 +106,20 @@ test("M10.3: one view per hour, the rep's email at most once a day; source store
 
   const sources = await db.auditEvent.findMany({ where: { quoteId: quote.id, action: "quote.viewed" }, orderBy: { createdAt: "asc" } });
   expect(sources.map((event) => (event.data as { source: string }).source)).toEqual(["page", "pdf", "account"]);
+});
+
+test("a new version opened within an hour of the old one is its own view; still one email a day", async () => {
+  const rep = await db.staffMember.create({ data: { shop: SHOP_A, shopifyUserId: 78n, displayName: "Rep", email: "rep2@shop.test" } });
+  const quote = await testQuote(SHOP_A, { overrides: { status: "SENT", assignedToUserId: rep.shopifyUserId } });
+  enqueueMock.mockClear();
+
+  await recordView(quote, 1, "page");
+  await recordView(quote, 2, "page"); // revised and sent again within the hour
+  await recordView(quote, 2, "pdf"); // same version, same hour: ignored
+
+  const events = await db.auditEvent.findMany({ where: { quoteId: quote.id, action: "quote.viewed" }, orderBy: { createdAt: "asc" } });
+  expect(events.map((event) => (event.data as { version: number }).version)).toEqual([1, 2]);
+  expect(enqueueMock.mock.calls.filter(([queue]) => queue === "send-email")).toHaveLength(1);
 });
 
 test("M10.4: the payment terms line, only when the quote has terms", async () => {
@@ -222,14 +236,12 @@ const addVersion = async (
     },
   });
   await db.quote.update({ where: { id: quoteId }, data: { currentVersionId: version.id } });
-  if (sent) await recordSent(quoteId, version.id);
+  if (sent) await recordSent(SHOP_A, quoteId, version.id);
 };
-const recordSent = (quoteId: string, versionId: string) =>
-  db.auditEvent.create({ data: { shop: SHOP_A, quoteId, actorType: "SYSTEM", action: "quote.sent", data: { versionId } } });
 
 test("M13.2: changes since the last version sent; a version that never went out stays hidden", async () => {
   const quote = await testQuote(SHOP_A, { lines: 2, overrides: { status: "SENT" } });
-  await recordSent(quote.id, quote.currentVersionId!);
+  await recordSent(SHOP_A, quote.id, quote.currentVersionId);
   expect((await get(tokenFor(SHOP_A, quote.id))).data.quote?.changes).toBeNull(); // the first one sent
 
   await addVersion(quote.id, 2, [{ id: 1, quantity: 99 }], { sent: false, internalNote: "secret two" });

@@ -233,8 +233,27 @@ describe("approval chains", () => {
   test("two level-1 approvals at once open one owner approval", async () => {
     const id = await draftQuote("30");
     await submitQuote(rep(), id);
-    const results = await Promise.allSettled([decide(manager(), id, "APPROVED"), decide(owner(), id, "APPROVED")]);
-    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const { id: approvalId } = (await pending(id))!;
+    // Holds the approval row until both decisions wait for it, so they really overlap. Without this the
+    // manager's could finish first, and then the owner's is rightly the owner step.
+    let decisions: Promise<PromiseSettledResult<void>[]> = Promise.resolve([]);
+    await db.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT 1 FROM "Approval" WHERE id = ${approvalId} FOR UPDATE`;
+        decisions = Promise.allSettled([decide(manager(), id, "APPROVED"), decide(owner(), id, "APPROVED")]);
+        await vi.waitFor(
+          async () => {
+            const [{ waiting }] = await db.$queryRaw<{ waiting: number }[]>`
+              SELECT count(*)::int AS waiting FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            expect(waiting).toBe(2);
+          },
+          { timeout: 8_000 },
+        );
+      },
+      { timeout: 10_000 },
+    );
+    expect((await decisions).map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     const quote = await getQuote(SHOP, id);
     expect(await db.approval.count({ where: { versionId: quote.currentVersionId!, level: 2 } })).toBe(1);
   });
