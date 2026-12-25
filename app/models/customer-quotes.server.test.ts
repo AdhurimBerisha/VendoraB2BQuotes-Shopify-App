@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import db from "../db.server";
 import { enqueue } from "../jobs/queue.server";
-import { testQuote, testShop } from "../test/factories";
+import { recordSent, testQuote, testShop } from "../test/factories";
 import type { CustomerActor } from "./actor";
 import { attentionItems } from "./attention";
 import { authenticateCustomer, customerAction, customerSetPoNumber, listCustomerQuotes, shopFromDest } from "./customer-quotes.server";
@@ -86,6 +86,7 @@ test("lists only the buyer's companies' sent and closed quotes, without internal
   const visible = await Promise.all(
     ["SENT", "ORDERED", "DECLINED", "EXPIRED"].map((status) => testQuote(SHOP, { overrides: { status } })),
   );
+  await recordSent(SHOP, visible[3].id, visible[3].currentVersionId);
   await testQuote(SHOP, { overrides: { status: "DRAFT" } });
   await testQuote(SHOP, { overrides: { status: "APPROVED" } });
   await testQuote(SHOP, { overrides: { status: "SENT", companyId: COMPANY_B } });
@@ -211,7 +212,11 @@ test("M9.3: the buyer saves a PO number on a SENT quote (no draft order → no S
 test("M10.8: open and past views page 20 at a time, newest first", async () => {
   const company = "gid://shopify/Company/810";
   const past = [];
-  for (let i = 0; i < 21; i++) past.push(await testQuote(SHOP, { overrides: { status: i % 2 ? "ORDERED" : "EXPIRED", companyId: company } }));
+  for (let i = 0; i < 21; i++) {
+    const quote = await testQuote(SHOP, { overrides: { status: i % 2 ? "ORDERED" : "EXPIRED", companyId: company } });
+    if (quote.status === "EXPIRED") await recordSent(SHOP, quote.id, quote.currentVersionId);
+    past.push(quote);
+  }
   const open = await testQuote(SHOP, { overrides: { status: "SENT", companyId: company } });
   await testQuote(SHOP, { overrides: { status: "DRAFT", companyId: company } });
 
@@ -224,10 +229,36 @@ test("M10.8: open and past views page 20 at a time, newest first", async () => {
   expect(await listCustomerQuotes(SHOP, [company], { view: "open" })).toMatchObject({ quotes: [{ id: open.id }], nextCursor: null });
 });
 
+test("expired quotes show only what the buyer was sent, never a draft that expired", async () => {
+  const company = "gid://shopify/Company/812";
+  const expired = async () => {
+    const quote = await testQuote(SHOP, { overrides: { status: "EXPIRED", companyId: company, paymentTermsName: "Net 30" } });
+    await db.quoteVersion.update({ where: { id: quote.currentVersionId! }, data: { total: 100 } });
+    return quote;
+  };
+  await expired(); // a draft staff never sent
+  const sent = await expired();
+  await recordSent(SHOP, sent.id, sent.currentVersionId);
+  // Sent at 100, then a revision at 55 expired before it was sent.
+  const revised = await expired();
+  await recordSent(SHOP, revised.id, revised.currentVersionId);
+  const draft = await db.quoteVersion.create({ data: { quoteId: revised.id, versionNumber: 2, total: 55 } });
+  await db.quote.update({ where: { id: revised.id }, data: { currentVersionId: draft.id } });
+
+  const past = (await listCustomerQuotes(SHOP, [company], { view: "past" })).quotes;
+  expect(past.map((quote) => quote.id)).toEqual([revised.id, sent.id]); // newest first
+  expect(past[0]).toMatchObject({ total: "100", pdfUrl: null, paymentTerms: null }); // the sent version; its link is replaced
+  expect(past[1]).toMatchObject({ total: "100", paymentTerms: { name: "Net 30" } });
+  expect(past[1].pdfUrl).toMatch(/\/pdf$/);
+  // The list without a view (older extensions) follows the same rule.
+  expect((await listCustomerQuotes(SHOP, [company])).quotes.map((quote) => quote.id)).toEqual([revised.id, sent.id]);
+});
+
 test("a buyer's own request shows under Open as REQUESTED until sent; staff drafts and Flow drafts stay hidden", async () => {
   const company = "gid://shopify/Company/811";
   const created = async (status: string, source: string) => {
     const quote = await testQuote(SHOP, { overrides: { status, companyId: company } });
+    await db.quoteVersion.update({ where: { id: quote.currentVersionId! }, data: { total: 100 } });
     await db.auditEvent.create({ data: { shop: SHOP, quoteId: quote.id, actorType: "CUSTOMER", action: "quote.created", data: { source } } });
     return quote;
   };
@@ -238,6 +269,7 @@ test("a buyer's own request shows under Open as REQUESTED until sent; staff draf
 
   const { quotes } = await listCustomerQuotes(SHOP, [company], { view: "open" });
   expect(quotes.map((quote) => quote.id).sort()).toEqual([fromButton.id, again.id].sort());
-  expect(quotes.every((quote) => quote.status === "REQUESTED" && quote.pdfUrl === null)).toBe(true);
+  // Staff are still working on the price, so it isn't in the response either.
+  expect(quotes.every((quote) => quote.status === "REQUESTED" && quote.pdfUrl === null && quote.total === "0")).toBe(true);
   expect((await listCustomerQuotes(SHOP, [company], { view: "past" })).quotes).toEqual([]);
 });

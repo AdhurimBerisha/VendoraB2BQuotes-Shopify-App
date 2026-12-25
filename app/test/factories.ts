@@ -60,4 +60,8 @@ const testQuote = async (
   return db.quote.update({ where: { id: quote.id }, data: { currentVersionId: version.id } });
 };
 
-export { staff, testQuote, testShop };
+// The history entry of a sent version (markSent in sync.server.ts): what the buyer has seen.
+const recordSent = (shop: string, quoteId: string, versionId: string | null) =>
+  db.auditEvent.create({ data: { shop, quoteId, actorType: "SYSTEM", action: "quote.sent", data: { versionId } } });
+
+export { recordSent, staff, testQuote, testShop };

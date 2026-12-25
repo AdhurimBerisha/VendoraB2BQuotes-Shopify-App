@@ -16,7 +16,8 @@ import { queueDraftDelete, savePoNumber, transition } from "./quote.server";
 
 // Buyers in the customer account "Quotes" page (M3.4). Drafts and internal states stay hidden.
 // M10.8: the page shows open (SENT) and past quotes in two sections, a page of 20 at a time.
-const VIEWS = { open: ["SENT"], past: ["ORDERED", "DECLINED", "EXPIRED"] } as const;
+// Past also has the EXPIRED quotes that were sent (sentThenExpired).
+const VIEWS = { open: ["SENT"], past: ["ORDERED", "DECLINED"] } as const;
 const VISIBLE = [...VIEWS.open, ...VIEWS.past];
 // A quote the buyer asked for (storefront, request again) shows under Open as REQUESTED while staff prepare it,
 // so the buyer knows it arrived. Staff's own drafts stay hidden.
@@ -78,6 +79,26 @@ const buyerRequestIds = async (shop: string, companyIds: string[]) => {
   return created.flatMap((event) => (event.quoteId ? [event.quoteId] : []));
 };
 
+// A draft or a quote waiting for approval expires too, so EXPIRED alone doesn't mean the buyer ever got it.
+// Expired quote id → the last version sent to the buyer; quotes never sent are left out.
+const sentThenExpired = async (shop: string, companyIds: string[]) => {
+  const expired = await db.quote.findMany({
+    where: { shop, companyId: { in: companyIds }, status: "EXPIRED" },
+    select: { id: true },
+  });
+  const sent = await db.auditEvent.findMany({
+    where: { shop, action: "quote.sent", quoteId: { in: expired.map((quote) => quote.id) } },
+    orderBy: { createdAt: "asc" },
+    select: { quoteId: true, data: true },
+  });
+  const lastSent = new Map<string, string>();
+  for (const { quoteId, data } of sent) {
+    const versionId = (data as { versionId?: string } | null)?.versionId;
+    if (quoteId && versionId) lastSent.set(quoteId, versionId);
+  }
+  return lastSent;
+};
+
 // No internal notes, attention items or rep details: only what the buyer already received.
 // Without a view: the last 50 of all (extensions before M10.8 call it that way).
 const listCustomerQuotes = async (
@@ -87,14 +108,16 @@ const listCustomerQuotes = async (
 ): Promise<{ quotes: CustomerQuote[]; nextCursor: string | null }> => {
   if (companyIds.length === 0) return { quotes: [], nextCursor: null };
   const take = page ? PAGE : 50;
-  const status = page?.view === "open"
-    ? { OR: [{ status: { in: [...VIEWS.open] } }, { id: { in: await buyerRequestIds(shop, companyIds) } }] }
-    : { status: { in: page ? [...VIEWS[page.view]] : VISIBLE } };
+  const open = page?.view === "open";
+  const lastSent = open ? new Map<string, string>() : await sentThenExpired(shop, companyIds);
+  const extraIds = open ? await buyerRequestIds(shop, companyIds) : [...lastSent.keys()];
+  const visible = { OR: [{ status: { in: page ? [...VIEWS[page.view]] : VISIBLE } }, { id: { in: extraIds } }] };
   const [shopRow, rows] = await Promise.all([
     db.shop.findUniqueOrThrow({ where: { id: shop } }),
     db.quote.findMany({
-      where: { shop, companyId: { in: companyIds }, ...status },
+      where: { shop, companyId: { in: companyIds }, ...visible },
       include: {
+        versions: { where: { id: { in: [...lastSent.values()] } }, select: { id: true, total: true } },
         currentVersion: {
           // M12.4: one line with a choice is enough to know the buyer must choose on the quote page.
           select: { total: true, versionNumber: true, lines: { where: { choice: { not: null } }, select: { id: true }, take: 1 } },
@@ -125,18 +148,21 @@ const listCustomerQuotes = async (
     // M12.4: with optional or alternative lines, Accept opens the quote page, where the buyer chooses.
     const hasChoices = !!quote.currentVersion?.lines.length;
     const requested = PREPARING.includes(quote.status);
+    // It expired as an unsent revision: the buyer knows the version sent before it, whose link is replaced.
+    const sentBefore = quote.versions.find((version) => version.id !== quote.currentVersionId);
+    const total = requested ? null : (sentBefore ?? quote.currentVersion)?.total; // staff are still pricing a request
     return {
       id: quote.id,
       label: `${shopRow.quotePrefix}${quote.number}`,
       status: requested ? "REQUESTED" : quote.status, // internal states (approval) stay with staff
-      total: quote.currentVersion?.total.toString() ?? "0",
+      total: total?.toString() ?? "0",
       currencyCode: quote.currencyCode,
       expiresAt: quote.expiresAt?.toISOString() ?? null,
       timeZone: shopRow.timezone,
       invoiceUrl: quote.status === "SENT" && quote.invoiceUrl ? (hasChoices && linkAlive ? link : quote.invoiceUrl) : null,
       poNumber: quote.poNumber,
-      paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
-      pdfUrl: linkAlive && !requested ? `${link}/pdf` : null, // no PDF before staff send the prices
+      paymentTerms: quote.paymentTermsName && !sentBefore ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
+      pdfUrl: linkAlive && !requested && !sentBefore ? `${link}/pdf` : null, // no PDF before staff send the prices
       shopName: shopRow.name ?? shop,
       messages: quote.messages
         .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() })),

@@ -5,7 +5,7 @@ import { enqueue } from "../../jobs/queue.server";
 import { signQuoteToken } from "../../lib/signed-token.server";
 import { redactShop } from "../../models/privacy.server";
 import { recordView } from "../../models/public-quote.server";
-import { testQuote, testShop } from "../../test/factories";
+import { recordSent, testQuote, testShop } from "../../test/factories";
 import { action, loader } from "./route";
 
 vi.mock("../../jobs/queue.server", () => ({ enqueue: vi.fn(async () => "job-id"), getBoss: vi.fn(async () => ({})) }));
@@ -108,6 +108,20 @@ test("M10.3: one view per hour, the rep's email at most once a day; source store
   expect(sources.map((event) => (event.data as { source: string }).source)).toEqual(["page", "pdf", "account"]);
 });
 
+test("a new version opened within an hour of the old one is its own view; still one email a day", async () => {
+  const rep = await db.staffMember.create({ data: { shop: SHOP_A, shopifyUserId: 78n, displayName: "Rep", email: "rep2@shop.test" } });
+  const quote = await testQuote(SHOP_A, { overrides: { status: "SENT", assignedToUserId: rep.shopifyUserId } });
+  enqueueMock.mockClear();
+
+  await recordView(quote, 1, "page");
+  await recordView(quote, 2, "page"); // revised and sent again within the hour
+  await recordView(quote, 2, "pdf"); // same version, same hour: ignored
+
+  const events = await db.auditEvent.findMany({ where: { quoteId: quote.id, action: "quote.viewed" }, orderBy: { createdAt: "asc" } });
+  expect(events.map((event) => (event.data as { version: number }).version)).toEqual([1, 2]);
+  expect(enqueueMock.mock.calls.filter(([queue]) => queue === "send-email")).toHaveLength(1);
+});
+
 test("M10.4: the payment terms line, only when the quote has terms", async () => {
   const termed = await testQuote(SHOP_A, { overrides: { status: "SENT", paymentTermsName: "Net 30", depositPct: 30 } });
   const plain = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
@@ -194,6 +208,70 @@ test("M12.4: same picks after a failed sync → synced again, never the old chec
 
   expect(enqueueMock.mock.calls.filter(([queue]) => queue === "sync-draft-order")).toHaveLength(1);
   expect(response.headers.get("Location")).toBe(`/q/${token}?choice=failed`);
+});
+
+// Adds version `versionNumber` with these lines as the quote's current one; `sent` also records the send.
+const addVersion = async (
+  quoteId: string,
+  versionNumber: number,
+  lines: { id: number; quantity: number }[],
+  { sent, ...fields }: { sent: boolean; quoteDiscountPct?: number; internalNote?: string },
+) => {
+  const version = await db.quoteVersion.create({
+    data: {
+      quoteId,
+      versionNumber,
+      ...fields,
+      lines: {
+        create: lines.map(({ id, quantity }, position) => ({
+          position,
+          variantId: `gid://shopify/ProductVariant/${id}`,
+          titleSnapshot: `Product ${id}`,
+          quantity,
+          catalogPrice: 10,
+          unitCost: 7.77,
+          lineTotal: 10 * quantity,
+        })),
+      },
+    },
+  });
+  await db.quote.update({ where: { id: quoteId }, data: { currentVersionId: version.id } });
+  if (sent) await recordSent(SHOP_A, quoteId, version.id);
+};
+
+test("M13.2: changes since the last version sent; a version that never went out stays hidden", async () => {
+  const quote = await testQuote(SHOP_A, { lines: 2, overrides: { status: "SENT" } });
+  await recordSent(SHOP_A, quote.id, quote.currentVersionId);
+  expect((await get(tokenFor(SHOP_A, quote.id))).data.quote?.changes).toBeNull(); // the first one sent
+
+  await addVersion(quote.id, 2, [{ id: 1, quantity: 99 }], { sent: false, internalNote: "secret two" });
+  expect((await get(tokenFor(SHOP_A, quote.id, 2))).data.quote?.changes).toBeNull(); // never sent
+
+  const lines = [{ id: 1, quantity: 5 }, { id: 3, quantity: 1 }];
+  await addVersion(quote.id, 3, lines, { sent: true, quoteDiscountPct: 5, internalNote: "secret three" });
+  const { data } = await get(tokenFor(SHOP_A, quote.id, 3));
+  const changes = data.quote?.changes;
+  expect(changes?.since).toBe(1);
+  expect(changes?.quoteDiscount).toEqual({ before: "0", after: "5" });
+  expect(changes?.lines.map((line) => [line.change, line.title, line.before?.quantity, line.after?.quantity])).toEqual([
+    ["removed", "Product 2", 2, undefined],
+    ["changed", "Product 1", 2, 5],
+    ["added", "Product 3", undefined, 1],
+  ]);
+  expect(JSON.stringify(data)).not.toMatch(/secret|internalNote|unitCost/);
+  expect(JSON.stringify(changes)).not.toMatch(/99/); // version 2's quantity
+
+  // Sent again with the same lines and discount: nothing to list.
+  await addVersion(quote.id, 4, lines, { sent: true, quoteDiscountPct: 5 });
+  expect((await get(tokenFor(SHOP_A, quote.id, 4))).data.quote?.changes).toBeNull();
+
+  // Only the quote discount changed.
+  await addVersion(quote.id, 5, lines, { sent: true });
+  expect((await get(tokenFor(SHOP_A, quote.id, 5))).data.quote?.changes).toEqual({
+    since: 4,
+    lines: [],
+    quoteDiscount: { before: "5", after: "0" },
+  });
 });
 
 test("no checkout link unless the quote is SENT", async () => {

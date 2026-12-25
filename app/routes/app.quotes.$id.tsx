@@ -28,6 +28,7 @@ import { listMessages, postStaffMessage } from "../models/messages.server";
 import { listStaff } from "../models/staff.server";
 import { requestSync, sendQuote } from "../models/sync.server";
 import { logger } from "../lib/logger.server";
+import { changeText } from "../models/quote";
 import { diffVersions, duplicateQuote, reviseQuote, saveDraftLines } from "../models/version.server";
 import { getCompanyLocation, getContact } from "../shopify/companies.server";
 import { canViewCosts } from "../shopify/products.server";
@@ -205,19 +206,7 @@ export const loader = withUserErrors(async ({ request, params }: LoaderFunctionA
       author: staffName(item.createdByUserId),
       total: money(item.total),
       locked: !!item.lockedAt,
-      changes: (index === 0 ? [] : diffVersions(versions[index - 1], item)).map((change) => ({
-        ...change,
-        before: change.before && {
-          ...change.before,
-          unitPrice: money(D(change.before.unitPrice)),
-          lineTotal: money(D(change.before.lineTotal)),
-        },
-        after: change.after && {
-          ...change.after,
-          unitPrice: money(D(change.after.unitPrice)),
-          lineTotal: money(D(change.after.lineTotal)),
-        },
-      })),
+      changes: index === 0 ? [] : diffVersions(versions[index - 1], item, money),
     })),
     history: events.map((event) => ({
       id: event.id,
@@ -1421,15 +1410,8 @@ function VersionsSection({
                 <s-text color="subdued">{t("quote.versions.noChanges")}</s-text>
               ) : (
                 <s-unordered-list>
-                  {item.changes.map((change) => (
-                    <s-list-item key={change.key}>
-                      {t(`quote.versions.${change.change}`, {
-                        title: change.title,
-                        afterQty: change.after?.quantity ?? "",
-                        afterPrice: change.after?.unitPrice ?? "",
-                        changes: changedFields(change, t),
-                      })}
-                    </s-list-item>
+                  {item.changes.map((change, index) => (
+                    <s-list-item key={index}>{changeText(change, t, "quote.lines.alternative")}</s-list-item>
                   ))}
                 </s-unordered-list>
               ))}
@@ -1439,22 +1421,6 @@ function VersionsSection({
     </s-section>
   );
 }
-
-// Only the fields that differ, e.g. "quantity 1 → 20, discount 0 % → 8 %".
-type VersionChange = LoaderData["versions"][number]["changes"][number];
-const changedFields = (change: VersionChange, t: (key: string, values: Record<string, string | number>) => string) => {
-  const { before, after } = change;
-  if (!before || !after) return "";
-  const parts: string[] = [];
-  if (before.quantity !== after.quantity) parts.push(t("quote.versions.quantity", { before: before.quantity, after: after.quantity }));
-  if (before.unitPrice !== after.unitPrice) parts.push(t("quote.versions.price", { before: before.unitPrice, after: after.unitPrice }));
-  const beforeDiscount = before.discountPct ?? "0";
-  const afterDiscount = after.discountPct ?? "0";
-  if (beforeDiscount !== afterDiscount) parts.push(t("quote.versions.discount", { before: beforeDiscount, after: afterDiscount }));
-  // e.g. only the quote discount changed: show the line total instead of an empty list.
-  if (parts.length === 0) parts.push(t("quote.versions.lineTotal", { before: before.lineTotal, after: after.lineTotal }));
-  return parts.join(", ");
-};
 
 // M12.5: the thread with the buyer. Staff write while the quote is SENT; Shopify's invoice email tells the buyer.
 function MessagesSection({ messages, canWrite }: { messages: LoaderData["messages"]; canWrite: boolean }) {

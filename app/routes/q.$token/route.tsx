@@ -9,11 +9,21 @@ import { parseForm } from "../../lib/validation";
 import { D, formatMoney } from "../../lib/money";
 import { breaksLabel, chosenTotal, quotedUnitPrice } from "../../models/pricing";
 import { listMessages } from "../../models/messages.server";
-import { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, postPublicMessage, recordView } from "../../models/public-quote.server";
+import {
+  PUBLIC_HEADERS,
+  acceptPublicQuote,
+  changesSinceSent,
+  findPublicQuote,
+  postPublicMessage,
+  recordView,
+} from "../../models/public-quote.server";
+import { changeText } from "../../models/quote";
 import styles from "./styles.module.css";
 
 // ponytail: English only until a second language exists; then the contact's locale.
 const LOCALE = "en";
+// M13.2: a longer list of changes starts closed, so the lines stay near the top.
+const OPEN_CHANGES = 10;
 
 // Public quote page behind a signed link (M3.2). Outside the Shopify admin: plain HTML, no Polaris.
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
@@ -49,6 +59,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
           discount: line.discountPct && !line.discountPct.isZero() ? `${line.discountPct.toString()} %` : "",
           lineTotal: money(line.lineTotal),
         })),
+        changes: await changesSinceSent({ quote, version }, money), // M13.2
         total: money(version.total),
         quoteDiscountPct: version.quoteDiscountPct?.toString() ?? null,
         currency: quote.currencyCode,
@@ -190,6 +201,19 @@ export default function PublicQuote() {
               {t("publicQuote.total")}: {total}
             </p>
             {choosing && <p>{t("publicQuote.choiceHelp")}</p>}
+            {quote.changes && (
+              <details className={styles.changes} open={quote.changes.lines.length <= OPEN_CHANGES}>
+                <summary>
+                  <h2>{t("publicQuote.changes.title", { version: quote.changes.since })}</h2>
+                </summary>
+                <ul>
+                  {quote.changes.lines.map((change, index) => (
+                    <li key={index}>{changeText(change, t, "publicQuote.option")}</li>
+                  ))}
+                  {quote.changes.quoteDiscount && <li>{t("publicQuote.changes.quoteDiscount", quote.changes.quoteDiscount)}</li>}
+                </ul>
+              </details>
+            )}
             <div className={styles.tableWrap}>
               <table className={styles.table}>
                 <caption>{t("publicQuote.linesCaption")}</caption>
