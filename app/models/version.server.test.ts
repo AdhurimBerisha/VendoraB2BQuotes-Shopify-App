@@ -449,52 +449,94 @@ test("custom lines: saved without a product, priced as entered, kept by revise a
   expect((await getQuote(SHOP, id)).currentVersion!.total.toFixed(2)).toBe("240.95");
 });
 
+// diffVersions compares lines as shown; these tests show money as the plain number.
+const plain = (value: { toString: () => string }) => value.toString();
+const shown = (quantity: number, unitPrice: string, lineTotal: string, more: Record<string, unknown> = {}) => ({
+  quantity,
+  unitPrice,
+  discountPct: null,
+  choice: null,
+  priceBreaks: "",
+  lineTotal,
+  ...more,
+});
+const diffLine = (variantId: string | null, quantity: number, more: Record<string, unknown> = {}) => ({
+  variantId,
+  titleSnapshot: `Title ${variantId}`,
+  quantity,
+  catalogPrice: D(10),
+  overridePrice: null,
+  discountPct: null,
+  lineTotal: D(10 * quantity),
+  ...more,
+});
+
 test("diffVersions: a custom line is matched by its title", () => {
-  const custom = (title: string, quantity: number) => ({
-    variantId: null,
-    titleSnapshot: title,
-    quantity,
-    catalogPrice: D(10),
-    overridePrice: null,
-    discountPct: null,
-    lineTotal: D(10 * quantity),
-  });
+  const custom = (title: string, quantity: number) => diffLine(null, quantity, { titleSnapshot: title });
   expect(
-    diffVersions({ lines: [custom("Freight", 1), custom("Setup", 1)] }, { lines: [custom("Freight", 2), custom("Setup", 1)] }),
-  ).toEqual([
-    {
-      key: "custom:Freight",
-      title: "Freight",
-      change: "changed",
-      before: { quantity: 1, unitPrice: "10", discountPct: null, lineTotal: "10" },
-      after: { quantity: 2, unitPrice: "10", discountPct: null, lineTotal: "20" },
-    },
-  ]);
+    diffVersions(
+      { lines: [custom("Freight", 1), custom("Setup", 1)] },
+      { lines: [custom("Freight", 2), custom("Setup", 1)] },
+      plain,
+    ),
+  ).toEqual([{ title: "Freight", change: "changed", before: shown(1, "10", "10"), after: shown(2, "10", "20") }]);
 });
 
 test("diffVersions: added, removed and changed lines; unchanged lines left out", () => {
-  const line = (variantId: string, quantity: number, discountPct: string | null = null) => ({
-    variantId,
-    titleSnapshot: `Title ${variantId}`,
-    quantity,
-    catalogPrice: D(10),
-    overridePrice: null,
-    discountPct: discountPct === null ? null : D(discountPct),
-    lineTotal: D(10 * quantity),
-  });
-  const v1 = { lines: [line("A", 1), line("B", 2), line("C", 3)] };
-  const v2 = { lines: [line("A", 1), line("B", 5, "10"), line("D", 1)] };
+  const v1 = { lines: [diffLine("A", 1), diffLine("B", 2), diffLine("C", 3)] };
+  const v2 = { lines: [diffLine("A", 1), diffLine("B", 5, { discountPct: D("10") }), diffLine("D", 1)] };
 
-  expect(diffVersions(v1, v2)).toEqual([
-    { key: "C", title: "Title C", change: "removed", before: { quantity: 3, unitPrice: "10", discountPct: null, lineTotal: "30" } },
+  expect(diffVersions(v1, v2, plain)).toEqual([
+    { title: "Title C", change: "removed", before: shown(3, "10", "30") },
+    { title: "Title B", change: "changed", before: shown(2, "10", "20"), after: shown(5, "10", "50", { discountPct: "10" }) },
+    { title: "Title D", change: "added", after: shown(1, "10", "10") },
+  ]);
+});
+
+test("M13.2: diffVersions with one variant on two lines: the unchanged one stays out, the other is compared", () => {
+  const ten = diffLine("A", 10, { choice: "A" });
+  const fifty = diffLine("A", 50, { choice: "A" });
+  // The first alternative changes, the second doesn't.
+  expect(diffVersions({ lines: [ten, fifty] }, { lines: [diffLine("A", 20, { choice: "A" }), fifty] }, plain)).toEqual([
     {
-      key: "B",
+      title: "Title A",
+      change: "changed",
+      before: shown(10, "10", "100", { choice: "A" }),
+      after: shown(20, "10", "200", { choice: "A" }),
+    },
+  ]);
+  // One of the two is removed.
+  expect(diffVersions({ lines: [ten, fifty] }, { lines: [fifty] }, plain)).toEqual([
+    { title: "Title A", change: "removed", before: shown(10, "10", "100", { choice: "A" }) },
+  ]);
+});
+
+test("M13.2: diffVersions sees line type and price breaks, not differences nobody can see", () => {
+  const breaks = [{ minimumQuantity: 10, price: "9" }];
+  const v1 = { lines: [diffLine("A", 1), diffLine("B", 1), diffLine("C", 1), diffLine("D", 1, { overridePrice: D("10.001") })] };
+  const v2 = {
+    lines: [
+      diffLine("A", 1, { choice: "OPTIONAL" }),
+      diffLine("B", 1, { priceBreaks: breaks }),
+      diffLine("C", 1, { discountPct: D(0) }), // 0 % is no discount
+      diffLine("D", 1, { overridePrice: D("10.002") }), // both show as 10.00
+    ],
+  };
+  const cents = (value: { toFixed: (digits: number) => string }) => value.toFixed(2);
+
+  expect(diffVersions(v1, v2, cents)).toEqual([
+    {
+      title: "Title A",
+      change: "changed",
+      before: shown(1, "10.00", "10.00"),
+      after: shown(1, "10.00", "10.00", { choice: "OPTIONAL" }),
+    },
+    {
       title: "Title B",
       change: "changed",
-      before: { quantity: 2, unitPrice: "10", discountPct: null, lineTotal: "20" },
-      after: { quantity: 5, unitPrice: "10", discountPct: "10", lineTotal: "50" },
+      before: shown(1, "10.00", "10.00"),
+      after: shown(1, "10.00", "10.00", { priceBreaks: "10+ 9.00" }),
     },
-    { key: "D", title: "Title D", change: "added", after: { quantity: 1, unitPrice: "10", discountPct: null, lineTotal: "10" } },
   ]);
 });
 

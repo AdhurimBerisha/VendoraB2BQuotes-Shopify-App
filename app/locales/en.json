@@ -324,11 +324,14 @@
       "pdf": "PDF",
       "pdfFor": "Download the PDF of version {{number}}",
       "added": "Added {{title}} × {{afterQty}} at {{afterPrice}}",
-      "removed": "Removed {{title}}",
+      "removed": "Removed {{title}} × {{beforeQty}}",
       "changed": "{{title}}: {{changes}}",
       "quantity": "quantity {{before}} → {{after}}",
       "price": "price {{before}} → {{after}}",
       "discount": "discount {{before}} % → {{after}} %",
+      "priceBreaks": "price breaks {{before}} → {{after}}",
+      "noPriceBreaks": "none",
+      "lineType": "{{before}} → {{after}}",
       "lineTotal": "line total {{before}} → {{after}}"
     },
     "messages": {
@@ -809,6 +812,10 @@
     "optional": "Optional",
     "option": "Option {{group}}",
     "notChosen": "not chosen",
+    "changes": {
+      "title": "Changes to items and prices since version {{version}}",
+      "quoteDiscount": "Quote discount {{before}} % → {{after}} %"
+    },
     "messages": {
       "title": "Messages",
       "empty": "No messages yet. Ask the seller a question here.",

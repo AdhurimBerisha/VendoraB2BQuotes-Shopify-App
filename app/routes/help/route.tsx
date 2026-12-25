@@ -156,7 +156,8 @@ export default function Help() {
             </div>
             <div className={styles.tip}>
               <strong>Versions</strong>A submitted version is locked. To change it, use <Ui>Revise (new version)</Ui>.
-              Vendora keeps every version with its own PDF and shows what changed.
+              Vendora keeps every version with its own PDF and shows what changed. When you send a new version, the buyer
+              sees on the quote link what changed in the items and prices since the last version you sent them.
             </div>
             <p>
               A quote expires at the end of its expiry date, in your store&apos;s time zone. The default is 30 days:

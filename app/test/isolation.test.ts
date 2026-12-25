@@ -99,6 +99,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "privacy.redactCustomer": HERE,
   "privacy.redactShop": "privacy.server.test.ts",
   "public-quote.acceptPublicQuote": "routes/q.$token/route.test.ts",
+  "public-quote.changesSinceSent": NA("takes a quote already found by findPublicQuote"),
   "public-quote.findPublicQuote": "routes/q.$token/route.test.ts",
   "public-quote.notFound": NA("pure"),
   "public-quote.postPublicMessage": NA("quote and shop from the signed token (findPublicQuote)"),

@@ -3,6 +3,7 @@ import type { QuoteLine } from "@prisma/client";
 import db from "../db.server";
 import { getBoss } from "../jobs/queue.server";
 import { ConflictError, UserError } from "../lib/errors";
+import { D, type Money } from "../lib/money";
 import { getDraftOrder } from "../shopify/draft-orders.server";
 import { clientIp, rateLimit } from "../lib/rate-limit.server";
 import { isLinkOpen, verifyQuoteToken } from "../lib/signed-token.server";
@@ -14,6 +15,7 @@ import { notify } from "./notify.server";
 import { buyerSelection, storedPriced, totals } from "./pricing";
 import { savePoNumber } from "./quote.server";
 import { queueSync, runSync } from "./sync.server";
+import { diffVersions } from "./version.server";
 
 // Headers for every /q/* response: not indexed, the token never leaks in a Referer to another site,
 // not cached, no MIME sniffing. same-origin, not no-referrer: with no-referrer browsers send
@@ -86,6 +88,32 @@ const recordView = async (
 };
 
 type PublicQuote = Awaited<ReturnType<typeof findPublicQuote>>;
+
+// M13.2: what differs from the last version the buyer was sent; versions that never went out are skipped.
+// null = nothing to show: the first one sent, no visible change, or this version itself never went out (a
+// revision that expired as a draft still opens).
+const changesSinceSent = async ({ quote, version }: Pick<PublicQuote, "quote" | "version">, money: (value: Money) => string) => {
+  if (version.versionNumber === 1) return null;
+  const events = await db.auditEvent.findMany({
+    where: { shop: quote.shop, quoteId: quote.id, action: "quote.sent" },
+    select: { data: true },
+  });
+  const sentIds = events.flatMap((event) => {
+    const versionId = (event.data as { versionId?: string } | null)?.versionId;
+    return versionId ? [versionId] : [];
+  });
+  if (!sentIds.includes(version.id)) return null;
+  const before = await db.quoteVersion.findFirst({
+    where: { quoteId: quote.id, id: { in: sentIds }, versionNumber: { lt: version.versionNumber } },
+    orderBy: { versionNumber: "desc" },
+    include: { lines: { orderBy: { position: "asc" } } },
+  });
+  if (!before) return null;
+  const lines = diffVersions(before, version, money);
+  const [oldDiscount, newDiscount] = [before, version].map((item) => D(item.quoteDiscountPct ?? 0).toString());
+  const quoteDiscount = oldDiscount === newDiscount ? null : { before: oldDiscount, after: newDiscount };
+  return lines.length > 0 || quoteDiscount ? { since: before.versionNumber, lines, quoteDiscount } : null;
+};
 
 // M12.4: the buyer's optional / alternative picks. Saved on the sent version, its totals recomputed, and the
 // draft order rebuilt right away (the queued job finds it done). Returns the checkout link, or null when
@@ -185,5 +213,5 @@ const postPublicMessage = async (request: Request, token: string, body: string):
   return "sent";
 };
 
-export { PUBLIC_HEADERS, acceptPublicQuote, findPublicQuote, notFound, postPublicMessage, recordView };
+export { PUBLIC_HEADERS, acceptPublicQuote, changesSinceSent, findPublicQuote, notFound, postPublicMessage, recordView };
 export type { ViewSource };

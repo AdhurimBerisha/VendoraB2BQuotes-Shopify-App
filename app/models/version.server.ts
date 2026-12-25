@@ -16,6 +16,7 @@ import {
   type LineProblem,
   type PriceBreak,
   type PricedLine,
+  breaksLabel,
   choiceError,
   defaultSelection,
   lineKey,
@@ -467,9 +468,16 @@ const duplicateQuote = async (actor: StaffActor, sourceId: string) => {
   });
 };
 
-type LineView = { quantity: number; unitPrice: string; discountPct: string | null; lineTotal: string };
+// A line as the pages show it.
+type LineView = {
+  quantity: number;
+  unitPrice: string;
+  discountPct: string | null; // null = none, also for 0 %
+  choice: string | null; // M12.4
+  priceBreaks: string; // M12.3, "" = none
+  lineTotal: string;
+};
 type LineDiff = {
-  key: string; // lineKey: variant id or custom:<title>
   title: string;
   change: "added" | "removed" | "changed";
   before?: LineView;
@@ -484,31 +492,47 @@ type DiffLine = {
   discountPct: Money | null;
   lineTotal: Money;
   priceBreaks?: unknown;
+  choice?: string | null;
 };
 
-// What changed from version `before` to `after`, per line (pure).
-const diffVersions = (before: { lines: DiffLine[] }, after: { lines: DiffLine[] }): LineDiff[] => {
-  const view = (line: DiffLine): LineView => ({
-    quantity: line.quantity,
-    unitPrice: quotedUnitPrice(line).toString(),
-    discountPct: line.discountPct?.toString() ?? null,
-    lineTotal: line.lineTotal.toString(),
+// What changed from version `before` to `after`, per line (pure). Compared as shown: `money` formats for the
+// page, so a difference too small to see isn't a change. No costs: the buyer gets this too (M13.2).
+const diffVersions = (
+  before: { lines: DiffLine[] },
+  after: { lines: DiffLine[] },
+  money: (value: Money) => string,
+): LineDiff[] => {
+  const entry = (line: DiffLine) => {
+    const view: LineView = {
+      quantity: line.quantity,
+      unitPrice: money(quotedUnitPrice(line)),
+      discountPct: line.discountPct && !line.discountPct.isZero() ? line.discountPct.toString() : null,
+      choice: line.choice ?? null,
+      priceBreaks: breaksLabel(line.priceBreaks, money),
+      lineTotal: money(line.lineTotal),
+    };
+    return { key: lineKey(line.variantId, line.titleSnapshot), title: line.titleSnapshot, view, text: JSON.stringify(view) };
+  };
+  // Old lines not paired yet, per key: one variant can be on several lines (alternatives, M12.4).
+  const old = new Map<string, ReturnType<typeof entry>[]>();
+  for (const line of before.lines.map(entry)) old.set(line.key, [...(old.get(line.key) ?? []), line]);
+
+  // Identical lines first, so an unchanged one is never paired with its changed neighbour; the rest in order.
+  const unpaired: ReturnType<typeof entry>[] = [];
+  for (const line of after.lines.map(entry)) {
+    const candidates = old.get(line.key) ?? [];
+    const same = candidates.findIndex((candidate) => candidate.text === line.text);
+    if (same === -1) unpaired.push(line);
+    else candidates.splice(same, 1);
+  }
+  const addedOrChanged = unpaired.map((line): LineDiff => {
+    const previous = old.get(line.key)?.shift();
+    return previous
+      ? { title: line.title, change: "changed", before: previous.view, after: line.view }
+      : { title: line.title, change: "added", after: line.view };
   });
-  const keyed = (lines: DiffLine[]) => new Map(lines.map((line) => [lineKey(line.variantId, line.titleSnapshot), line]));
-  const old = keyed(before.lines);
-  const next = keyed(after.lines);
-  const diffs: LineDiff[] = [];
-  for (const [key, line] of old) {
-    if (!next.has(key)) diffs.push({ key, title: line.titleSnapshot, change: "removed", before: view(line) });
-  }
-  for (const [key, line] of next) {
-    const previous = old.get(key);
-    if (!previous) diffs.push({ key, title: line.titleSnapshot, change: "added", after: view(line) });
-    else if (JSON.stringify(view(previous)) !== JSON.stringify(view(line))) {
-      diffs.push({ key, title: line.titleSnapshot, change: "changed", before: view(previous), after: view(line) });
-    }
-  }
-  return diffs;
+  const removed = [...old.values()].flat().map((line): LineDiff => ({ title: line.title, change: "removed", before: line.view }));
+  return [...removed, ...addedOrChanged];
 };
 
 export {
