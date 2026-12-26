@@ -43,7 +43,7 @@ const escapeHtml = (value: string) =>
 
 // Minimal accessible layout: real text, lang, high contrast, and a plain-text twin.
 const layout = (o: { lang: string; title: string; paragraphs: string[]; action: { label: string; url: string }; footer: string }) => {
-  const paragraphs = o.paragraphs.map((text) => `<p style="margin:0 0 12px">${escapeHtml(text)}</p>`).join("");
+  const paragraphs = o.paragraphs.map((text) => `<p style="margin:0 0 12px">${escapeHtml(text).replace(/\n/g, "<br>")}</p>`).join("");
   const button = `<p><a href="${escapeHtml(o.action.url)}" style="background:#1a1a1a;color:#ffffff;padding:10px 16px;border-radius:6px;text-decoration:none;display:inline-block">${escapeHtml(o.action.label)}</a></p>`;
   const html = `<!doctype html><html lang="${escapeHtml(o.lang)}"><body style="font-family:Arial,sans-serif;color:#1a1a1a;font-size:15px;line-height:1.5">
 <h1 style="font-size:18px">${escapeHtml(o.title)}</h1>${paragraphs}${button}<hr><p style="font-size:12px;color:#616161">${escapeHtml(o.footer)}</p></body></html>`;

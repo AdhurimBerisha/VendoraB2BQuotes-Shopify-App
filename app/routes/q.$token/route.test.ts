@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import db from "../../db.server";
-import { enqueue } from "../../jobs/queue.server";
+import { enqueue, getBoss } from "../../jobs/queue.server";
 import { signQuoteToken } from "../../lib/signed-token.server";
-import { redactShop } from "../../models/privacy.server";
+import { attentionItems } from "../../models/attention";
+import { customerAction } from "../../models/customer-quotes.server";
+import { redactCustomer, redactShop } from "../../models/privacy.server";
 import { recordView } from "../../models/public-quote.server";
 import { recordSent, testQuote, testShop } from "../../test/factories";
 import { action, loader } from "./route";
@@ -129,16 +131,17 @@ test("M10.4: the payment terms line, only when the quote has terms", async () =>
   expect((await get(tokenFor(SHOP_A, plain.id))).data.quote?.paymentTerms).toBeNull();
 });
 
-const accept = (token: string, poNumber: string, picks: [string, string][] = []) =>
+const post = (token: string, fields: [string, string][], ip: string = randomUUID()) =>
   action({
     request: new Request(`https://vendora.test/q/${token}`, {
       method: "POST",
-      headers: { "x-forwarded-for": randomUUID(), "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams([["poNumber", poNumber], ...picks]),
+      headers: { "x-forwarded-for": ip, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(fields),
     }),
     params: { token },
     context: {},
   } as unknown as Parameters<typeof action>[0]);
+const accept = (token: string, poNumber: string, picks: [string, string][] = []) => post(token, [["poNumber", poNumber], ...picks]);
 
 test("M9.3: accept saves the PO number and goes to checkout; a closed quote goes back to the page", async () => {
   const quote = await testQuote(SHOP_A, { overrides: { status: "SENT", invoiceUrl: "https://shop.test/invoice" } });
@@ -272,6 +275,161 @@ test("M13.2: changes since the last version sent; a version that never went out 
     lines: [],
     quoteDiscount: { before: "5", after: "0" },
   });
+});
+
+// M13.3: posts the "Ask for other quantities" form; `quantities` in line order, as typed.
+const linesOf = (versionId: string | null) =>
+  db.quoteLine.findMany({ where: { versionId: versionId ?? "" }, orderBy: { position: "asc" } });
+const askQuantities = async (
+  quote: { id: string; shop: string; currentVersionId: string | null },
+  quantities: (string | number)[],
+  { note = "", ip = randomUUID() as string } = {},
+) => {
+  const lines = await linesOf(quote.currentVersionId);
+  const fields = quantities.map((value, index): [string, string] => [lines[index].id, String(value)]);
+  return post(tokenFor(quote.shop, quote.id), [["intent", "quantities"], ["note", note], ...fields], ip);
+};
+// Everything a request saves.
+const requestState = async (quoteId: string) => ({
+  attention: attentionItems((await db.quote.findUniqueOrThrow({ where: { id: quoteId } })).attention),
+  thread: (await db.quoteMessage.findMany({ where: { quoteId }, orderBy: { createdAt: "asc" } })).map((message) => message.body),
+  history: await db.auditEvent.findMany({ where: { quoteId, action: { in: ["quote.quantities_requested", "quote.message"] } } }),
+});
+const NOTHING = { attention: [], thread: [], history: [] };
+
+test("M13.3: other quantities go to the thread, an attention item, the history and the rep; the quote stays as it is", async () => {
+  const rep = await db.staffMember.create({ data: { shop: SHOP_A, shopifyUserId: 79n, displayName: "Rep", email: "rep3@shop.test" } });
+  const quote = await testQuote(SHOP_A, {
+    lines: 3,
+    overrides: { status: "SENT", invoiceUrl: "https://shop.test/invoice", assignedToUserId: rep.shopifyUserId },
+  });
+  await db.quoteLine.updateMany({ where: { versionId: quote.currentVersionId!, position: 1 }, data: { choice: "OPTIONAL", selected: false } });
+  const versionOf = () =>
+    db.quoteVersion.findUniqueOrThrow({ where: { id: quote.currentVersionId! }, include: { lines: { orderBy: { position: "asc" } } } });
+  const before = await versionOf();
+  enqueueMock.mockClear();
+
+  const response = await askQuantities(quote, [5, 1, 2], { note: " Leave out the gloves.\r\nThanks " });
+
+  expect(response.headers.get("Location")).toMatch(/\?message=requested#messages$/);
+  const body = "Other quantities, please:\nProduct 1: 2 → 5\nProduct 2 (Optional): 2 → 1\n\nLeave out the gloves.\nThanks";
+  const { attention, thread, history } = await requestState(quote.id);
+  expect(thread).toEqual([body]);
+  expect(attention).toEqual([
+    {
+      code: "QUANTITIES_REQUESTED",
+      message: "Product 1: 2 → 5, Product 2 (Optional): 2 → 1",
+      data: { versionId: quote.currentVersionId, lines: [{ id: before.lines[0].id, quantity: 5 }, { id: before.lines[1].id, quantity: 1 }] },
+      at: expect.any(String),
+    },
+  ]);
+  expect(history.map((event) => [event.action, event.actorType, event.data])).toEqual([
+    [
+      "quote.quantities_requested",
+      "CUSTOMER",
+      { version: 1, lines: [{ title: "Product 1", from: 2, to: 5 }, { title: "Product 2 (Optional)", from: 2, to: 1 }] },
+    ],
+  ]);
+  expect(enqueueMock.mock.calls.map(([queue, job]) => [queue, job])).toEqual([
+    ["send-email", expect.objectContaining({ type: "changesRequested", to: "rep3@shop.test", params: expect.objectContaining({ comment: body }) })],
+  ]);
+
+  const after = await db.quote.findUniqueOrThrow({ where: { id: quote.id } });
+  expect(after).toMatchObject({ status: "SENT", currentVersionId: quote.currentVersionId, invoiceUrl: "https://shop.test/invoice", syncStatus: quote.syncStatus });
+  expect(await versionOf()).toEqual(before); // lines and totals
+});
+
+test("M13.3: bad numbers, another quote's line and an unchanged form save nothing", async () => {
+  const quote = await testQuote(SHOP_A, { lines: 2, overrides: { status: "SENT" } });
+  const other = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
+  for (const bad of ["0", "1.5", "100001", "", "-3", "ten"]) {
+    expect(await statusOf(askQuantities(quote, [bad, 2])), bad).toBe(400);
+  }
+  const [foreign] = await linesOf(other.currentVersionId);
+  expect(await statusOf(post(tokenFor(SHOP_A, quote.id), [["intent", "quantities"], [foreign.id, "5"]]))).toBe(400);
+  expect(await statusOf(askQuantities(quote, [5, 2], { note: "x".repeat(1001) }))).toBe(400);
+
+  const unchanged = await askQuantities(quote, [2, 2], { note: "just a note" });
+  expect(unchanged.headers.get("Location")).toMatch(/\?message=unchanged#quantities$/);
+  expect(await requestState(quote.id)).toEqual(NOTHING);
+  expect(await requestState(other.id)).toEqual(NOTHING);
+});
+
+test("M13.3: a full-length note with line breaks fits (browsers send them as two characters)", async () => {
+  const quote = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
+  const note = `${"x".repeat(989)}${"\n".repeat(10)}y`; // 1,000 characters in the text area
+  const response = await askQuantities(quote, [5], { note: note.replace(/\n/g, "\r\n") });
+  expect(response.headers.get("Location")).toMatch(/message=requested/);
+  expect((await requestState(quote.id)).thread[0]).toContain(note);
+});
+
+test("M13.3: an old version's link and a quote that isn't SENT are closed for requests", async () => {
+  const ordered = await testQuote(SHOP_A, { overrides: { status: "ORDERED" } });
+  expect((await askQuantities(ordered, [5])).headers.get("Location")).toMatch(/message=closed/);
+  expect(await requestState(ordered.id)).toEqual(NOTHING);
+
+  const revised = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
+  await addVersion(revised.id, 2, [{ id: 1, quantity: 3 }], { sent: true });
+  expect((await askQuantities(revised, [5])).headers.get("Location")).toMatch(/message=closed/); // version 1's link
+  expect(await requestState(revised.id)).toEqual(NOTHING);
+
+  // Revised after the request found the quote open: starting pg-boss is the last step before the transaction.
+  const late = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
+  vi.mocked(getBoss).mockImplementationOnce(async () => {
+    await addVersion(late.id, 2, [{ id: 1, quantity: 3 }], { sent: true });
+    return {} as Awaited<ReturnType<typeof getBoss>>;
+  });
+  expect((await askQuantities(late, [5])).headers.get("Location")).toMatch(/message=closed/);
+  expect(await requestState(late.id)).toEqual(NOTHING);
+});
+
+test("M13.3: requests and messages share the limit of 10 an hour; the last request replaces the item", async () => {
+  const quote = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
+  const ip = randomUUID();
+  const message = () => post(tokenFor(SHOP_A, quote.id), [["intent", "message"], ["body", "hello"]], ip);
+  for (let i = 0; i < 5; i++) expect((await message()).headers.get("Location")).toMatch(/message=sent/);
+  for (let i = 0; i < 5; i++) expect((await askQuantities(quote, [10 + i], { ip })).headers.get("Location")).toMatch(/message=requested/);
+  expect((await askQuantities(quote, [99], { ip })).headers.get("Location")).toMatch(/message=limited/);
+  expect((await message()).headers.get("Location")).toMatch(/message=limited/);
+
+  const { attention, thread } = await requestState(quote.id);
+  expect(attention).toEqual([expect.objectContaining({ code: "QUANTITIES_REQUESTED", message: "Product 1: 2 → 14" })]);
+  expect(thread).toHaveLength(10); // earlier requests stay in the thread
+
+  // "Request changes" from the account page is an item of its own: the numbers stay.
+  await customerAction(
+    { type: "CUSTOMER", shop: SHOP_A, customerId: "gid://shopify/Customer/1" },
+    ["gid://shopify/Company/1"],
+    quote.id,
+    "changes",
+    "Call me",
+  );
+  expect((await requestState(quote.id)).attention.map((item) => item.code)).toEqual(["QUANTITIES_REQUESTED", "CHANGES_REQUESTED"]);
+});
+
+test("M13.3: after 20 lines the rest are counted; the item has every number", async () => {
+  const quote = await testQuote(SHOP_A, { lines: 22, overrides: { status: "SENT" } });
+  await askQuantities(quote, Array.from({ length: 22 }, () => 3));
+  const { attention, thread } = await requestState(quote.id);
+  expect(thread[0].split("\n")).toHaveLength(22); // the heading, 20 lines, "and 2 more"
+  expect(thread[0]).toMatch(/Product 20: 2 → 3\nand 2 more$/);
+  expect(attention[0].message).toMatch(/, and 2 more$/);
+  expect(attention[0].data?.lines).toHaveLength(22);
+});
+
+test("M13.3: customer redaction removes the note everywhere; the numbers stay", async () => {
+  const shop = (await testShop()).id;
+  const quote = await testQuote(shop, { overrides: { status: "SENT" } });
+  await askQuantities(quote, [5], { note: "Ask for Ana on 555-0100" });
+  expect(JSON.stringify(await requestState(quote.id))).toContain("555-0100");
+
+  await redactCustomer(shop, 1);
+
+  const { attention, thread, history } = await requestState(quote.id);
+  expect(JSON.stringify([attention, thread, history])).not.toContain("555-0100");
+  expect(attention).toHaveLength(1);
+  expect(history.map((event) => event.actorId)).toEqual(["redacted"]);
+  await redactShop(shop);
 });
 
 test("no checkout link unless the quote is SENT", async () => {

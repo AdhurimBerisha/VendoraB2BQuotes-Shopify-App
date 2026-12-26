@@ -281,6 +281,12 @@ export default function Help() {
                 <Ui>Request changes</Ui> shows in the thread too.
               </li>
               <li>
+                On the quote link the buyer can also use <Ui>Ask for other quantities</Ui>. The quote and its price stay
+                as they are; you see the numbers on the quote page. <Ui>Revise with these quantities</Ui> starts a new
+                version with them at today&apos;s prices. Your own prices and discounts stay, also when the quantity
+                went down, so check them before you submit.
+              </li>
+              <li>
                 <Ui>Reserve stock while a quote is open</Ui> (in <Ui>Settings → General</Ui>) makes draft orders hold the
                 items until the quote expires.
               </li>
@@ -414,6 +420,11 @@ export default function Help() {
                     <td>The buyer asked for changes</td>
                     <td>The buyer sent a change request from their account.</td>
                     <td><Ui>Start a new version</Ui></td>
+                  </tr>
+                  <tr>
+                    <td>The buyer asked for other quantities</td>
+                    <td>The buyer sent the quantities they want from the quote link.</td>
+                    <td><Ui>Revise with these quantities</Ui></td>
                   </tr>
                 </tbody>
               </table>

@@ -20,16 +20,27 @@ const BUYER_LIMIT = 10; // messages per hour per quote and sender
 
 type Tx = Prisma.TransactionClient;
 
-const cleanBody = (body: string) => {
-  const text = body.trim();
-  if (!text || text.length > MAX_LENGTH) throw new UserError("quote.messages.invalid");
+// A browser counts a line break in a text area as one character (maxLength) but sends it as \r\n.
+const cleanText = (body: string) => {
+  const text = body.replace(/\r\n/g, "\n").trim();
+  if (text.length > MAX_LENGTH) throw new UserError("quote.messages.invalid");
   return text;
 };
+const cleanBody = (body: string) => {
+  const text = cleanText(body);
+  if (!text) throw new UserError("quote.messages.invalid");
+  return text;
+};
+
+// Counts one message or quantity request (M13.3) from the buyer; false = over the hourly limit.
+const buyerMayWrite = (shop: string, quoteId: string, sender: string) =>
+  rateLimit(`message:${shop}:${quoteId}:${sender}`, BUYER_LIMIT, 3_600_000);
 
 const listMessages = (shop: string, quoteId: string) =>
   db.quoteMessage.findMany({ where: { shop, quoteId }, orderBy: { createdAt: "asc" } });
 
-// Also used by "Request changes" (customerAction), inside its transaction; that one has its own audit entry.
+// Also used by "Request changes" (customerAction) and requestQuantities, inside their transactions; those have
+// their own audit entries.
 const addMessage = async (tx: Tx, actor: StaffActor | CustomerActor, quoteId: string, body: string, audited = true) => {
   const staff = actor.type === "STAFF";
   await tx.quoteMessage.create({
@@ -110,9 +121,7 @@ const postBuyerMessage = async (
 ) => {
   const text = cleanBody(body);
   if (quote.status !== "SENT") throw new ConflictError("quote.messages.closed");
-  if (!rateLimit(`message:${actor.shop}:${quote.id}:${sender}`, BUYER_LIMIT, 3_600_000)) {
-    throw new UserError("quote.messages.rateLimited", {}, 429);
-  }
+  if (!buyerMayWrite(actor.shop, quote.id, sender)) throw new UserError("quote.messages.rateLimited", {}, 429);
   await getBoss(); // start pg-boss outside the transaction (see enqueue)
   await db.$transaction(async (tx) => {
     await addMessage(tx, actor, quote.id, text);
@@ -121,4 +130,4 @@ const postBuyerMessage = async (
   logger.info({ shop: actor.shop, quoteId: quote.id }, "buyer message posted");
 };
 
-export { addMessage, buyerEmail, listMessages, postBuyerMessage, postStaffMessage };
+export { addMessage, buyerEmail, buyerMayWrite, cleanText, listMessages, postBuyerMessage, postStaffMessage };

@@ -29,7 +29,7 @@ import { listStaff } from "../models/staff.server";
 import { requestSync, sendQuote } from "../models/sync.server";
 import { logger } from "../lib/logger.server";
 import { changeText } from "../models/quote";
-import { diffVersions, duplicateQuote, reviseQuote, saveDraftLines } from "../models/version.server";
+import { diffVersions, duplicateQuote, reviseQuote, reviseWithQuantities, saveDraftLines } from "../models/version.server";
 import { getCompanyLocation, getContact } from "../shopify/companies.server";
 import { canViewCosts } from "../shopify/products.server";
 import { getDraftOrderSummary, getPaymentTermsTemplates } from "../shopify/draft-orders.server";
@@ -304,6 +304,7 @@ const intentSchema = z.discriminatedUnion("intent", [
   z.object({ intent: z.literal("approve"), comment: z.string().max(2000).optional() }),
   z.object({ intent: z.literal("reject"), comment: z.string().max(2000).optional() }),
   z.object({ intent: z.literal("revise") }),
+  z.object({ intent: z.literal("reviseWithQuantities"), lockVersion: z.coerce.number().int() }), // M13.3
   z.object({ intent: z.literal("duplicate") }),
   z.object({ intent: z.literal("send"), message: z.string().max(5000).default("") }),
   z.object({ intent: z.literal("retrySync") }),
@@ -342,6 +343,9 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
         break;
       case "revise":
         await reviseQuote(actor, id);
+        break;
+      case "reviseWithQuantities":
+        await reviseWithQuantities(actor, id, input.lockVersion);
         break;
       case "duplicate":
         duplicated = await duplicateQuote(actor, id);
@@ -477,7 +481,12 @@ export default function QuoteDetail() {
         </s-stack>
         <ErrorBanner result={fetcher.data} />
         {pdfState === "failed" && <s-banner tone="critical">{t("quote.pdfFailed")}</s-banner>}
-        <ProblemsBanner data={data} onResolve={(code, action) => submit("resolve", { code, action })} busy={fetcher.state !== "idle"} />
+        <ProblemsBanner
+          data={data}
+          onResolve={(code, action) => submit("resolve", { code, action })}
+          onReviseWithQuantities={() => submit("reviseWithQuantities", { lockVersion: String(quote.lockVersion) })}
+          busy={fetcher.state !== "idle"}
+        />
         {perms.setExpiry && <ExpiryForm expiresOn={quote.expiresOn} today={quote.today} />}
         {data.termsTemplates ? (
           <PaymentTermsForm terms={quote.paymentTerms} templates={data.termsTemplates} />
@@ -640,10 +649,12 @@ function PoNumberForm({ poNumber }: { poNumber: string }) {
 function ProblemsBanner({
   data,
   onResolve,
+  onReviseWithQuantities,
   busy,
 }: {
   data: LoaderData;
   onResolve: (code: AttentionCode, action: AttentionAction) => void;
+  onReviseWithQuantities: () => void;
   busy: boolean;
 }) {
   const { t } = useTranslation();
@@ -653,6 +664,8 @@ function ProblemsBanner({
     ...(data.quote.syncError && !hasSyncItem ? [t("attention.SYNC_FAILED", { message: data.quote.syncError })] : []),
     ...(blocking.length ? [t("quote.problems.blockingLines", { count: blocking.length })] : []),
   ];
+  // M13.3: "Revise with these quantities", the suggested action. Reps may use it: they can't resolve the other items.
+  const offersQuantities = (code: AttentionCode) => code === "QUANTITIES_REQUESTED" && data.perms.edit;
   if (data.quote.attention.length === 0 && other.length === 0) return null;
   return (
     <s-banner tone="warning" heading={t("quote.problems.heading")}>
@@ -661,12 +674,17 @@ function ProblemsBanner({
           <s-list-item key={item.code}>
             <s-stack direction="block" gap="small-200">
               <s-text>{t(`attention.${item.code}`, { message: item.message })}</s-text>
-              {data.perms.retry && (
+              {(data.perms.retry || offersQuantities(item.code)) && (
                 <s-stack direction="inline" gap="small-200">
-                  {(ATTENTION_ACTIONS[item.code] as readonly AttentionAction[]).map((action, index) => (
+                  {offersQuantities(item.code) && (
+                    <s-button variant="primary" onClick={onReviseWithQuantities} {...(busy ? { loading: true } : {})}>
+                      {t("attention.reviseWithQuantities")}
+                    </s-button>
+                  )}
+                  {(data.perms.retry ? (ATTENTION_ACTIONS[item.code] as readonly AttentionAction[]) : []).map((action, index) => (
                     <s-button
                       key={action}
-                      variant={index === 0 ? "primary" : "secondary"}
+                      variant={index === 0 && !offersQuantities(item.code) ? "primary" : "secondary"}
                       tone={action === "cancel" ? "critical" : "auto"}
                       onClick={() => onResolve(item.code, action)}
                       {...(busy ? { loading: true } : {})}

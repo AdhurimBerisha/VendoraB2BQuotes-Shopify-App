@@ -19,6 +19,12 @@ type DeclineReason = (typeof DECLINE_REASONS)[number];
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
+// M13.3: a line's name for the buyer, with its type, so one product on two lines can be told apart.
+const lineName = (title: string, choice: string | null, t: Translate) => {
+  if (choice === null) return title;
+  return `${title} (${choice === "OPTIONAL" ? t("publicQuote.optional") : t("publicQuote.option", { group: choice })})`;
+};
+
 // Only the fields that differ, e.g. "quantity 1 → 20, discount 0 % → 8 %".
 const changedFields = ({ before, after }: LineDiff, t: Translate, optionKey: string) => {
   if (!before || !after) return "";
@@ -55,5 +61,5 @@ const changeText = (change: LineDiff, t: Translate, optionKey: "quote.lines.alte
     changes: changedFields(change, t, optionKey),
   });
 
-export { DECLINE_REASONS, QUOTE_STATUSES, changeText };
+export { DECLINE_REASONS, QUOTE_STATUSES, changeText, lineName };
 export type { DeclineReason, QuoteStatus };

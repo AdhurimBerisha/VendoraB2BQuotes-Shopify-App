@@ -1,11 +1,11 @@
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { useState } from "react";
+import { type FormEvent, useState } from "react";
 import { data, isRouteErrorResponse, redirect, useLoaderData, useRouteError } from "react-router";
 import { ZodError, z } from "zod";
 import { UserError } from "../../lib/errors";
 import { localDateString } from "../../lib/dates";
 import { createI18n } from "../../lib/i18n";
-import { parseForm } from "../../lib/validation";
+import { parseForm, quantity } from "../../lib/validation";
 import { D, formatMoney } from "../../lib/money";
 import { breaksLabel, chosenTotal, quotedUnitPrice } from "../../models/pricing";
 import { listMessages } from "../../models/messages.server";
@@ -16,14 +16,17 @@ import {
   findPublicQuote,
   postPublicMessage,
   recordView,
+  requestQuantities,
 } from "../../models/public-quote.server";
-import { changeText } from "../../models/quote";
+import { changeText, lineName } from "../../models/quote";
 import styles from "./styles.module.css";
 
 // ponytail: English only until a second language exists; then the contact's locale.
 const LOCALE = "en";
 // M13.2: a longer list of changes starts closed, so the lines stay near the top.
 const OPEN_CHANGES = 10;
+// ?message=… after a message (M12.5) or a quantity request (M13.3); each has its text in publicQuote.messages.
+const MESSAGE_STATUSES = ["sent", "requested", "limited", "closed"] as const;
 
 // Public quote page behind a signed link (M3.2). Outside the Shopify admin: plain HTML, no Polaris.
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
@@ -36,7 +39,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 
   await recordView(quote, version.versionNumber, "page");
   const messages = await listMessages(shop.id, quote.id);
-  const sent = new URL(request.url).searchParams.get("message"); // M12.5: set by the message form's redirect
+  const sent = new URL(request.url).searchParams.get("message"); // set by the forms' redirects
   const money = (value: Parameters<typeof formatMoney>[0]) => formatMoney(value, quote.currencyCode, LOCALE);
   // Customer-visible data only: no internal notes, rep ids or attention items.
   return data(
@@ -80,7 +83,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
           body: message.body,
         })),
         canMessage: quote.status === "SENT",
-        messageStatus: sent === "sent" || sent === "limited" || sent === "closed" ? sent : null,
+        messageStatus: MESSAGE_STATUSES.find((status) => status === sent) ?? null,
+        quantitiesUnchanged: sent === "unchanged", // M13.3: shown at that form, not in the thread
       },
     },
     { headers: PUBLIC_HEADERS },
@@ -88,6 +92,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 };
 
 const messageSchema = z.object({ intent: z.literal("message"), body: z.string() });
+// M13.3, without its intent: a note and one field per line, named by the line's id.
+const quantitiesSchema = z.object({ note: z.string().default("") }).catchall(quantity);
 // M12.4: ticked optional lines and one pick per alternative group ("group-A" … "group-E"), all as line ids.
 const acceptSchema = z
   .object({
@@ -105,6 +111,13 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       const { body } = parseForm(form, messageSchema);
       const status = await postPublicMessage(request, token, body);
       return redirect(`/q/${token}?message=${status}#messages`, { headers: PUBLIC_HEADERS });
+    }
+    if (form.get("intent") === "quantities") {
+      form.delete("intent");
+      const { note, ...fields } = parseForm(form, quantitiesSchema);
+      const status = await requestQuantities(request, token, new Map(Object.entries(fields)), note);
+      const anchor = status === "unchanged" ? "quantities" : "messages";
+      return redirect(`/q/${token}?message=${status}#${anchor}`, { headers: PUBLIC_HEADERS });
     }
     const { poNumber, optional, ...rest } = parseForm(form, acceptSchema);
     const groups = Object.entries(rest).flatMap(([key, id]) => (key.startsWith("group-") ? [String(id)] : []));
@@ -163,6 +176,14 @@ export default function PublicQuote() {
       }
       return next;
     });
+  // M13.3: checked here too, so a buyer who only wrote a note doesn't lose it to a reload.
+  const [unchanged, setUnchanged] = useState(quote?.quantitiesUnchanged ?? false);
+  const checkQuantities = (event: FormEvent<HTMLFormElement>) => {
+    const fields = [...event.currentTarget.querySelectorAll<HTMLInputElement>("input[type=number]")];
+    if (fields.some((field) => Number(field.value) !== Number(field.defaultValue))) return;
+    event.preventDefault();
+    setUnchanged(true);
+  };
   const total =
     quote && choosing
       ? formatMoney(
@@ -202,7 +223,7 @@ export default function PublicQuote() {
             </p>
             {choosing && <p>{t("publicQuote.choiceHelp")}</p>}
             {quote.changes && (
-              <details className={styles.changes} open={quote.changes.lines.length <= OPEN_CHANGES}>
+              <details className={styles.box} open={quote.changes.lines.length <= OPEN_CHANGES}>
                 <summary>
                   <h2>{t("publicQuote.changes.title", { version: quote.changes.since })}</h2>
                 </summary>
@@ -298,12 +319,36 @@ export default function PublicQuote() {
                 </button>
               </form>
             )}
+            {/* M13.3: a form of its own: with inputs in the table, a buyer could type 20, accept and pay for 10. */}
+            {quote.canMessage && (
+              <details id="quantities" className={styles.box} open={quote.quantitiesUnchanged}>
+                <summary>
+                  <h2>{t("publicQuote.quantities.title")}</h2>
+                </summary>
+                <p>{t("publicQuote.quantities.help")}</p>
+                <form method="post" className={styles.messageForm} onSubmit={checkQuantities}>
+                  <input type="hidden" name="intent" value="quantities" />
+                  {quote.lines.map((line) => (
+                    <label key={line.id} className={styles.quantity}>
+                      <span>{lineName(line.title, line.choice, t)}</span>
+                      <input type="number" name={line.id} defaultValue={line.quantity} min={1} max={100_000} step={1} required />
+                    </label>
+                  ))}
+                  <label htmlFor="quantities-note">{t("publicQuote.quantities.note")}</label>
+                  <textarea id="quantities-note" name="note" rows={3} maxLength={1000} />
+                  {unchanged && <p role="alert">{t("publicQuote.quantities.unchanged")}</p>}
+                  <button type="submit">{t("publicQuote.quantities.send")}</button>
+                </form>
+              </details>
+            )}
             {/* M12.5: the thread; hidden on a closed quote without one. */}
             {(quote.canMessage || quote.messages.length > 0 || quote.messageStatus) && (
               <section id="messages" aria-labelledby="messages-heading" className={styles.messages}>
                 <h2 id="messages-heading">{t("publicQuote.messages.title")}</h2>
                 {quote.messageStatus && (
-                  <p role={quote.messageStatus === "sent" ? "status" : "alert"}>{t(`publicQuote.messages.${quote.messageStatus}`)}</p>
+                  <p role={quote.messageStatus === "sent" || quote.messageStatus === "requested" ? "status" : "alert"}>
+                    {t(`publicQuote.messages.${quote.messageStatus}`)}
+                  </p>
                 )}
                 {quote.messages.length === 0 ? (
                   <p className={styles.muted}>{t("publicQuote.messages.empty")}</p>

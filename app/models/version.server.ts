@@ -8,6 +8,7 @@ import { ShopifyDenied } from "../shopify/client.server";
 import { getUnitCosts, getVariantPrices, type VariantPrice } from "../shopify/products.server";
 import { unauthenticated } from "../shopify.server";
 import type { StaffActor } from "./actor";
+import { BUYER_REQUESTS, type QuantityRequest, attentionItems } from "./attention";
 import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { requirePermission } from "./permissions";
@@ -349,7 +350,8 @@ const refreshPrices = async (actor: StaffActor, quoteId: string) => {
 
 // APPROVED / SENT / DECLINED / EXPIRED → a new DRAFT version with a copy of the lines.
 // The old version and its approval stay locked forever (scenario 2).
-const reviseQuote = async (actor: StaffActor, quoteId: string) => {
+// `repriced` (M13.3): the new version's lines instead of a copy, priced for the quote as it was at `lockVersion`.
+const reviseQuote = async (actor: StaffActor, quoteId: string, repriced?: PricedLines & { lockVersion: number }) => {
   requirePermission(actor, "quote.edit");
   return db.$transaction(async (tx) => {
     const quote = await tx.quote.findFirst({
@@ -359,24 +361,33 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
     const old = quote?.currentVersion;
     if (!quote || !old) throw new NotFoundError();
     await transition(tx, actor.shop, quoteId, "revise", "DRAFT");
+    if (repriced) {
+      // Read under the row lock: another version, or another request from the buyer, came in between.
+      const { lockVersion } = await tx.quote.findFirstOrThrow({
+        where: { id: quoteId, shop: actor.shop },
+        select: { lockVersion: true },
+      });
+      if (lockVersion !== repriced.lockVersion) throw new ConflictError("quote.errors.changedByOther");
+    }
     // Past its expiry: a new one, as for a new quote, or the hourly job would expire it again.
     const now = new Date();
     const shop = quote.expiresAt && quote.expiresAt <= now ? await tx.shop.findUniqueOrThrow({ where: { id: actor.shop } }) : null;
 
+    const { listTotal, subtotal, discountTotal, total } = repriced?.totals ?? old;
     const next = await tx.quoteVersion.create({
       data: {
         quoteId,
         versionNumber: old.versionNumber + 1,
         createdByUserId: actor.userId,
         quoteDiscountPct: old.quoteDiscountPct,
-        listTotal: old.listTotal,
-        subtotal: old.subtotal,
-        discountTotal: old.discountTotal,
-        total: old.total,
+        listTotal,
+        subtotal,
+        discountTotal,
+        total,
         note: old.note,
         internalNote: old.internalNote,
         lines: {
-          create: old.lines.map((line) => ({
+          create: (repriced ? [] : old.lines).map((line) => ({
             position: line.position,
             variantId: line.variantId,
             productId: line.productId,
@@ -398,6 +409,7 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
         },
       },
     });
+    if (repriced) await tx.quoteLine.createMany({ data: lineRows(next.id, repriced.lines, quote.currencyCode) });
     await tx.quote.update({
       where: { id: quoteId },
       data: {
@@ -406,11 +418,43 @@ const reviseQuote = async (actor: StaffActor, quoteId: string) => {
         ...(shop && { expiresAt: addDaysEndOfDay(now, shop.defaultExpiryDays, shop.timezone) }),
       },
     });
-    // The new version answers the buyer's change request.
-    await clearAttention(tx, actor.shop, quoteId, ["CHANGES_REQUESTED"]);
+    // The new version answers what the buyer asked for.
+    await clearAttention(tx, actor.shop, quoteId, BUYER_REQUESTS);
     await audit(tx, actor, quoteId, "quote.revised", { from: old.versionNumber, to: next.versionNumber });
     return next;
   });
+};
+
+// M13.3: "Revise with these quantities": a new DRAFT version with the quantities the buyer asked for, at today's
+// prices. Priced before anything is saved: if Shopify fails, the quote is still SENT and the request still there.
+// lockVersion: as the page loaded it, so the numbers used are the ones the rep saw.
+const reviseWithQuantities = async (actor: StaffActor, quoteId: string, lockVersion: number) => {
+  requirePermission(actor, "quote.edit");
+  const quote = await db.quote.findFirst({
+    where: { id: quoteId, shop: actor.shop },
+    include: { currentVersion: { include: { lines: { orderBy: { position: "asc" } } } } },
+  });
+  const version = quote?.currentVersion;
+  if (!quote || !version) throw new NotFoundError();
+  const item = attentionItems(quote.attention).find((existing) => existing.code === "QUANTITIES_REQUESTED");
+  const wanted = item?.data as QuantityRequest | undefined; // written only by requestQuantities
+  if (!wanted || wanted.versionId !== version.id) throw new ConflictError("attention.errors.gone");
+
+  const quantities = new Map(wanted.lines.map((line) => [line.id, line.quantity]));
+  const priced = await priceLines(
+    actor.admin,
+    actor.shop,
+    quote.companyLocationId,
+    quote.currencyCode,
+    version.lines.map((line) => ({ ...toLineInput(line), quantity: quantities.get(line.id) ?? line.quantity })),
+    version.quoteDiscountPct,
+  );
+  const next = await reviseQuote(actor, quoteId, { ...priced, lockVersion });
+  logger.info(
+    { shop: actor.shop, quoteId, version: next.versionNumber, changed: wanted.lines.length, total: next.total.toString() },
+    "quote revised with the buyer's quantities",
+  );
+  return next;
 };
 
 // Any quote → a new DRAFT quote for the same company location with the current version's lines,
@@ -544,6 +588,7 @@ export {
   priceLines,
   refreshPrices,
   reviseQuote,
+  reviseWithQuantities,
   saveDraftLines,
   toLineInput,
 };
