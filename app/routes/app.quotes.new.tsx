@@ -5,25 +5,36 @@ import { useTranslation } from "react-i18next";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { z } from "zod";
 import ErrorBanner from "../components/ErrorBanner";
+import useOpenQuote from "../components/useOpenQuote";
 import { runAction, withUserErrors } from "../lib/action.server";
 import { UserError } from "../lib/errors";
 import { gid, parseForm } from "../lib/validation";
 import { getActor } from "../models/actor.server";
 import { requirePermission } from "../models/permissions";
-import { createQuote } from "../models/quote.server";
-import { orB2bLost } from "../models/shop.server";
+import { createQuote, getQuote, quoteLabel } from "../models/quote.server";
+import { getShop, orB2bLost } from "../models/shop.server";
+import { duplicateQuote } from "../models/version.server";
 import { searchCompanies } from "../shopify/companies.server";
 
 // Choose a company location (B-3: nothing pre-selected; B-4: search instead of a capped list).
+// M13.4: with ?from=<quote id> the new quote is a copy of that one ("Duplicate" → "For another company").
 export const loader = withUserErrors(async ({ request }: LoaderFunctionArgs) => {
   const actor = await getActor(request);
   requirePermission(actor, "quote.create");
-  const q = new URL(request.url).searchParams.get("q")?.trim().slice(0, 100) ?? "";
+  const params = new URL(request.url).searchParams;
+  const q = params.get("q")?.trim().slice(0, 100) ?? "";
+  const from = params.get("from");
+  const [source, shop] = from ? await Promise.all([getQuote(actor.shop, from), getShop(actor.shop)]) : [null, null];
   // M5.3: a store that lost B2B has no companies to choose from (the banner in app.tsx says why).
   const companies = await orB2bLost(actor.shop, { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }, () =>
     searchCompanies(actor.admin, q || undefined),
   );
   return {
+    source: source && {
+      id: source.id,
+      label: quoteLabel(shop?.quotePrefix ?? "Q-", source.number),
+      currency: source.currencyCode,
+    },
     companies: companies.nodes.map((company) => ({
       id: company.id,
       name: company.name,
@@ -38,7 +49,7 @@ export const loader = withUserErrors(async ({ request }: LoaderFunctionArgs) => 
   };
 });
 
-const createSchema = z.object({ locationId: gid("CompanyLocation") });
+const createSchema = z.object({ locationId: gid("CompanyLocation"), from: z.string().max(40).optional() });
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const actor = await getActor(request);
@@ -46,13 +57,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   return runAction(async () => {
     // The one field a user can leave empty here: say so in words, not "locationId".
     if (!form.get("locationId")) throw new UserError("newQuote.locationRequired");
-    const quote = await createQuote(actor, parseForm(form, createSchema));
-    return { quoteId: quote.id };
+    const { locationId, from } = parseForm(form, createSchema);
+    if (from) return duplicateQuote(actor, from, locationId);
+    const quote = await createQuote(actor, { locationId });
+    return { id: quote.id, dropped: 0, pricesLost: false };
   });
 };
 
 export default function NewQuote() {
-  const { companies, hasMore } = useLoaderData<typeof loader>();
+  const { source, companies, hasMore } = useLoaderData<typeof loader>();
   const { t } = useTranslation();
   const fetcher = useFetcher<typeof action>();
   const navigate = useNavigate();
@@ -60,19 +73,25 @@ export default function NewQuote() {
   const searchTimer = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(searchTimer.current), []);
 
-  useEffect(() => {
-    if (fetcher.state === "idle" && fetcher.data?.ok) navigate(`/app/quotes/${fetcher.data.data.quoteId}`);
-  }, [fetcher.state, fetcher.data, navigate]);
+  useOpenQuote(fetcher.state === "idle" && fetcher.data?.ok ? fetcher.data.data : null);
+
+  const search = (value: string) => {
+    const next = new URLSearchParams(source ? { from: source.id } : {});
+    if (value) next.set("q", value);
+    navigate(`?${next}`);
+  };
 
   return (
-    <s-page heading={t("newQuote.title")}>
-      <s-link slot="breadcrumb-actions" href="/app/quotes">
-        {t("nav.quotes")}
+    <s-page heading={source ? t("newQuote.copyTitle", { label: source.label }) : t("newQuote.title")}>
+      <s-link slot="breadcrumb-actions" href={source ? `/app/quotes/${source.id}` : "/app/quotes"}>
+        {source ? source.label : t("nav.quotes")}
       </s-link>
       <ErrorBanner result={fetcher.data} />
       <s-section heading={t("newQuote.chooseLocation")}>
         <fetcher.Form method="post">
+          {source && <input type="hidden" name="from" value={source.id} />}
           <s-stack direction="block" gap="base">
+            {source && <s-paragraph>{t("newQuote.copyHelp", { currency: source.currency })}</s-paragraph>}
             <s-search-field
               label={t("newQuote.searchCompanies")}
               placeholder={t("newQuote.searchPlaceholder")}
@@ -80,7 +99,7 @@ export default function NewQuote() {
               onInput={(event) => {
                 const value = event.currentTarget.value;
                 clearTimeout(searchTimer.current);
-                searchTimer.current = setTimeout(() => navigate(value ? `?q=${encodeURIComponent(value)}` : "?"), 300);
+                searchTimer.current = setTimeout(() => search(value), 300);
               }}
             ></s-search-field>
             {companies.length === 0 ? (
@@ -99,7 +118,7 @@ export default function NewQuote() {
             )}
             {hasMore && <s-text color="subdued">{t("newQuote.refineSearch")}</s-text>}
             <s-button type="submit" variant="primary" {...(fetcher.state !== "idle" ? { loading: true } : {})}>
-              {t("newQuote.create")}
+              {t(source ? "quote.actions.duplicate" : "newQuote.create")}
             </s-button>
           </s-stack>
         </fetcher.Form>

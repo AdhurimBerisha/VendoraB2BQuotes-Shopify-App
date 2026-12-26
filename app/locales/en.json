@@ -147,6 +147,8 @@
   },
   "newQuote": {
     "title": "New quote",
+    "copyTitle": "Duplicate {{label}} for another company",
+    "copyHelp": "Products, quantities and discounts are copied. Prices and payment terms come from the company you choose. Special prices and custom items are copied only if it also uses {{currency}}.",
     "chooseLocation": "Choose the company location",
     "searchCompanies": "Search companies",
     "searchPlaceholder": "Company name",
@@ -183,12 +185,15 @@
       "submit": "Submit",
       "revise": "Revise (new version)",
       "duplicate": "Duplicate",
+      "duplicateSame": "For the same company",
+      "duplicateOther": "For another company",
       "import": "Import lines",
       "cancel": "Cancel quote",
       "pdf": "Download PDF"
     },
     "duplicateDropped_one": "{{count}} line was left out: its product no longer exists.",
     "duplicateDropped_other": "{{count}} lines were left out: their products no longer exist.",
+    "duplicatePricesLost": "Special prices and custom items were left out: they are in another currency.",
     "paymentTerms": {
       "label": "Payment terms",
       "none": "None (Shopify's default)",

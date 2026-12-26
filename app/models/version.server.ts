@@ -457,9 +457,11 @@ const reviseWithQuantities = async (actor: StaffActor, quoteId: string, lockVers
   return next;
 };
 
-// Any quote → a new DRAFT quote for the same company location with the current version's lines,
-// re-priced at today's catalog prices. Lines whose product was deleted are left out (`dropped`).
-const duplicateQuote = async (actor: StaffActor, sourceId: string) => {
+// Any quote → a new DRAFT quote with the current version's lines, re-priced at today's catalog prices: for the
+// same company location, or for another one (M13.4) with its own contact, currency, prices and payment terms.
+// Left out: lines whose product was deleted (`dropped` counts them) and, in another currency, special prices
+// and custom lines (`pricesLost`). The PO number, notes and messages are the first buyer's: never copied.
+const duplicateQuote = async (actor: StaffActor, sourceId: string, locationId?: string) => {
   requirePermission(actor, "quote.create");
   const source = await db.quote.findFirst({
     where: { id: sourceId, shop: actor.shop },
@@ -469,7 +471,8 @@ const duplicateQuote = async (actor: StaffActor, sourceId: string) => {
   const from = source.currentVersion;
 
   // Shopify first, outside the transaction: today's contact, currency and prices.
-  const fields = await quoteFields(actor, source.companyLocationId);
+  const fields = await quoteFields(actor, locationId ?? source.companyLocationId);
+  const sameLocation = fields.companyLocationId === source.companyLocationId;
   const sameCurrency = fields.currencyCode === source.currencyCode;
   const input = copyLines(from.lines, sameCurrency);
   const { lines, totals: quoteTotals } = await priceLines(
@@ -481,11 +484,13 @@ const duplicateQuote = async (actor: StaffActor, sourceId: string) => {
     from.quoteDiscountPct,
     { skipMissing: true },
   );
-  const dropped = from.lines.length - lines.length;
+  const dropped = input.length - lines.length;
+  const pricesLost =
+    !sameCurrency && from.lines.some((line) => line.variantId === null || line.overridePrice !== null || line.ownPriceBreaks);
 
   return db.$transaction(async (tx) => {
-    // M10.4: same deal again, so the source's payment terms and deposit, not the location's defaults.
-    const terms = {
+    // M10.4: same deal again, so the source's payment terms and deposit. Another location keeps its own.
+    const terms = sameLocation && {
       paymentTermsTemplateId: source.paymentTermsTemplateId,
       paymentTermsName: source.paymentTermsName,
       depositPct: source.depositPct,
@@ -505,10 +510,10 @@ const duplicateQuote = async (actor: StaffActor, sourceId: string) => {
     await audit(tx, actor, quote.id, "quote.created", { number: quote.number, duplicatedFrom: source.number });
     await audit(tx, actor, source.id, "quote.duplicated", { to: quote.number });
     logger.info(
-      { shop: actor.shop, sourceId, quoteId: quote.id, lines: lines.length, dropped, sameCurrency },
+      { shop: actor.shop, sourceId, quoteId: quote.id, lines: lines.length, dropped, pricesLost, sameLocation },
       "quote duplicated",
     );
-    return { id: quote.id, dropped };
+    return { id: quote.id, dropped, pricesLost };
   });
 };
 

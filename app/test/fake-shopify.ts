@@ -47,6 +47,9 @@ type FakeVariant = {
   costCurrency?: string;
 };
 
+// Another company location with its own prices (M13.4); location null = it doesn't exist.
+type FakeCompany = { location: object | null; variants: Record<string, FakeVariant> };
+
 // The VendoraVariantPrices node for a variant at the company location.
 const variantNode = (id: string, variant: FakeVariant) => {
   const n = id.split("/").pop();
@@ -93,6 +96,7 @@ const userErrorsJson = (field: string, messages: string[]) =>
 // behave like the real API, and counts calls. failNext(op, ...faults) makes the next calls of an
 // operation (by its GraphQL name, e.g. "VendoraDraftOrderCreate") fail, one fault per call.
 // `variants` (keyed by gid) answers price lookups; a gid not listed behaves like a deleted variant.
+// Every location id answers as `location` with those prices, except the ones in `others`.
 // `subtotal` is what Shopify reports back for every draft order (testQuote's version total is 0).
 const fakeShopify = ({
   location = FAKE_LOCATION as object,
@@ -100,6 +104,7 @@ const fakeShopify = ({
   subtotal = "0.00",
   contactEmail = "buyer@example.com" as string | null,
   buyerLocations = ["gid://shopify/CompanyLocation/1"], // where the logged-in buyer holds a role (M3.5)
+  others = {} as Record<string, FakeCompany>,
 } = {}) => {
   const drafts: FakeDraft[] = [];
   const calls = { create: 0, update: 0, delete: 0, invoice: 0, skuSearch: 0 };
@@ -292,8 +297,9 @@ const fakeShopify = ({
     if (query.includes("VendoraVariantPrices")) {
       // Without the country, Shopify ignores the location's market (see getLocationCountry).
       if (!variables.country) throw new Error("VendoraVariantPrices called without a country");
+      const catalog = others[variables.companyLocationId]?.variants ?? variants;
       const nodes = (variables.ids as string[]).map((id) =>
-        variants[id] ? variantNode(id, variants[id]) : null,
+        catalog[id] ? variantNode(id, catalog[id]) : null,
       );
       return Response.json({ data: { nodes } });
     }
@@ -312,7 +318,7 @@ const fakeShopify = ({
       return Response.json({ data: { companies: { nodes: [company], pageInfo: { hasNextPage: false, endCursor: null } } } });
     }
     if (query.includes("companyLocation(")) {
-      return Response.json({ data: { companyLocation: location } });
+      return Response.json({ data: { companyLocation: variables.id in others ? others[variables.id].location : location } });
     }
     throw new Error(`Unexpected query: ${query}`);
   };
@@ -370,4 +376,4 @@ const fakeShopify = ({
 };
 
 export { FAKE_LOCATION, fakeShopify };
-export type { Fault, FakeVariant };
+export type { Fault, FakeCompany, FakeVariant };

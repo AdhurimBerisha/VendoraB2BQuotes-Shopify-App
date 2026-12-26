@@ -7,6 +7,7 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { z } from "zod";
 import ErrorBanner from "../components/ErrorBanner";
 import StatusBadge from "../components/StatusBadge";
+import useOpenQuote from "../components/useOpenQuote";
 import usePollWhile from "../components/usePollWhile";
 import db from "../db.server";
 import { runAction, withUserErrors } from "../lib/action.server";
@@ -401,15 +402,8 @@ export default function QuoteDetail() {
     sendAccepted && quote.status === "APPROVED" && quote.attention.length === 0 && !["FAILED", "NEEDS_ATTENTION"].includes(quote.syncStatus);
   usePollWhile(syncing || sending);
 
-  // Duplicate → open the new quote; say so if some lines were left out (deleted products).
   const navigate = useNavigate();
-  const shopify = useAppBridge();
-  const duplicated = fetcher.state === "idle" && fetcher.data?.ok ? fetcher.data.data.duplicated : null;
-  useEffect(() => {
-    if (!duplicated) return;
-    if (duplicated.dropped > 0) shopify.toast.show(t("quote.duplicateDropped", { count: duplicated.dropped }));
-    navigate(`/app/quotes/${duplicated.id}`);
-  }, [duplicated, navigate, shopify, t]);
+  useOpenQuote(fetcher.state === "idle" && fetcher.data?.ok ? fetcher.data.data.duplicated : null);
 
   const [pdfState, setPdfState] = useState<"idle" | "loading" | "failed">("idle");
   const downloadPdf = useCallback(
@@ -448,9 +442,15 @@ export default function QuoteDetail() {
         </s-button>
       )}
       {version && perms.create && (
-        <s-button slot="secondary-actions" onClick={() => submit("duplicate")} {...busy}>
-          {t("quote.actions.duplicate")}
-        </s-button>
+        <>
+          <s-button slot="secondary-actions" commandFor="duplicate-menu" {...busy}>
+            {t("quote.actions.duplicate")}
+          </s-button>
+          <s-menu id="duplicate-menu" accessibilityLabel={t("quote.actions.duplicate")}>
+            <s-button onClick={() => submit("duplicate")}>{t("quote.actions.duplicateSame")}</s-button>
+            <s-button onClick={() => navigate(`/app/quotes/new?from=${quote.id}`)}>{t("quote.actions.duplicateOther")}</s-button>
+          </s-menu>
+        </>
       )}
       {editable && perms.import && (
         <s-button slot="secondary-actions" href={`/app/quotes/${quote.id}/import`}>

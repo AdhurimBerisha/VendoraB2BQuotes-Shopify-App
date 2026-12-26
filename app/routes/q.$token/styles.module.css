@@ -27,6 +27,7 @@
   max-width: 60rem;
   margin: 0 auto;
   padding: 2rem 1rem;
+  overflow-wrap: break-word; /* a long web address in a message or note wraps instead of widening the page */
 }
 
 .summaryTotal {
@@ -140,6 +141,7 @@
 
   .table tbody .num {
     text-align: left !important;
+    white-space: normal; /* "Unit price: CA$1,226.00" doesn't fit half a narrow phone */
   }
 
   .table tfoot tr {

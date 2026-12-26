@@ -159,6 +159,13 @@ export default function Help() {
               Vendora keeps every version with its own PDF and shows what changed. When you send a new version, the buyer
               sees on the quote link what changed in the items and prices since the last version you sent them.
             </div>
+            <div className={styles.tip}>
+              <strong>Duplicate</strong>To use a quote again, open it and choose <Ui>Duplicate</Ui>.{" "}
+              <Ui>For the same company</Ui> makes a new draft with the same lines, discounts and payment terms at
+              today&apos;s prices. <Ui>For another company</Ui> lets you choose the company: the draft gets that
+              company&apos;s contact, prices and payment terms. Special prices and custom items are copied only if both
+              use the same currency. Closed quotes work too, so any quote can serve as a template.
+            </div>
             <p>
               A quote expires at the end of its expiry date, in your store&apos;s time zone. The default is 30 days:
               change it on the quote or in <Ui>Settings → General</Ui>. <Ui>Settings → Branding</Ui> sets the logo,
