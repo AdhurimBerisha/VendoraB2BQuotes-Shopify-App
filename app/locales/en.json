@@ -147,6 +147,8 @@
   },
   "newQuote": {
     "title": "New quote",
+    "copyTitle": "Duplicate {{label}} for another company",
+    "copyHelp": "Products, quantities and discounts are copied. Prices and payment terms come from the company you choose. Special prices and custom items are copied only if it also uses {{currency}}.",
     "chooseLocation": "Choose the company location",
     "searchCompanies": "Search companies",
     "searchPlaceholder": "Company name",
@@ -183,12 +185,15 @@
       "submit": "Submit",
       "revise": "Revise (new version)",
       "duplicate": "Duplicate",
+      "duplicateSame": "For the same company",
+      "duplicateOther": "For another company",
       "import": "Import lines",
       "cancel": "Cancel quote",
       "pdf": "Download PDF"
     },
     "duplicateDropped_one": "{{count}} line was left out: its product no longer exists.",
     "duplicateDropped_other": "{{count}} lines were left out: their products no longer exist.",
+    "duplicatePricesLost": "Special prices and custom items were left out: they are in another currency.",
     "paymentTerms": {
       "label": "Payment terms",
       "none": "None (Shopify's default)",
@@ -415,6 +420,7 @@
       "buyer_reminder_failed": "the reminder email to the buyer failed",
       "declined": "the buyer declined the quote",
       "changes_requested": "the buyer asked for changes",
+      "quantities_requested": "the buyer asked for other quantities",
       "po_number_set": "set the PO number",
       "payment_terms_set": "set the payment terms",
       "assigned": "reassigned the quote",
@@ -485,8 +491,10 @@
     "INVOICE_FAILED": "The invoice couldn't be sent: {{message}}",
     "ORDER_ON_CLOSED_QUOTE": "An order was placed for a quote that was already closed.",
     "CHANGES_REQUESTED": "The buyer asked for changes: {{message}}",
+    "QUANTITIES_REQUESTED": "The buyer asked for other quantities: {{message}}",
     "RETRIES_EXHAUSTED": "We couldn't reach Shopify after several tries: {{message}}",
     "OUT_OF_STOCK": "Stock is now lower than the quoted quantity: {{message}}",
+    "reviseWithQuantities": "Revise with these quantities",
     "actions": {
       "retry": "Retry",
       "createNew": "Create a new draft order",
@@ -823,8 +831,19 @@
       "label": "Your message",
       "send": "Send message",
       "sent": "Message sent.",
+      "requested": "Request sent. The seller will answer with a new version or a message.",
       "limited": "Too many messages. Wait a while, then try again.",
       "closed": "This quote isn't open for messages any more."
+    },
+    "quantities": {
+      "title": "Ask for other quantities",
+      "help": "Your quote and its price stay the same until the seller sends you a new version.",
+      "note": "Note (optional)",
+      "send": "Send request",
+      "unchanged": "Change at least one quantity first.",
+      "message": "Other quantities, please:",
+      "change": "{{title}}: {{from}} → {{to}}",
+      "more": "and {{count}} more"
     },
     "choiceHelp": "Tick the optional items you want and pick one item from each option group. The total updates as you choose.",
     "errors": {

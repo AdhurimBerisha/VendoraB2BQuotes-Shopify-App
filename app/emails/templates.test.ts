@@ -35,3 +35,10 @@ test("renderEmail quotes a rejection comment", () => {
   const email = renderEmail("rejected", { quoteLabel: "Q-1", shopName: "S", url: "https://a.test", actor: "Ben", comment: "Too cheap" }, t, "en");
   expect(email.text).toContain('"Too cheap"');
 });
+
+test("renderEmail keeps the line breaks of what someone wrote (M13.3: one line per product)", () => {
+  const { t } = createI18n("en");
+  const email = renderEmail("changesRequested", { quoteLabel: "Q-1", shopName: "S", url: "https://a.test", comment: "<i>Wax</i>: 10 → 20\nBoard: 1 → 2" }, t, "en");
+  expect(email.html).toContain("&lt;i&gt;Wax&lt;/i&gt;: 10 → 20<br>Board: 1 → 2");
+  expect(email.text).toContain("10 → 20\nBoard");
+});

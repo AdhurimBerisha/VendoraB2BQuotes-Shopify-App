@@ -12,6 +12,7 @@ type AttentionCode =
   | "INVOICE_FAILED"
   | "ORDER_ON_CLOSED_QUOTE"
   | "CHANGES_REQUESTED" // the buyer asked for changes (M3.4); cleared when a new version starts
+  | "QUANTITIES_REQUESTED" // the buyer asked for other quantities (M13.3); data: QuantityRequest
   | "RETRIES_EXHAUSTED" // a background sync failed every retry (M4.2)
   | "OUT_OF_STOCK"; // the nightly check found less stock than a sent quote's quantities (M4.3)
 type AttentionItem = {
@@ -20,6 +21,12 @@ type AttentionItem = {
   data?: Record<string, Prisma.InputJsonValue>;
   at: string;
 };
+
+// M13.3: the numbers the buyer asked for, by line of the version they were looking at. Only changed lines.
+type QuantityRequest = { versionId: string; lines: { id: string; quantity: number }[] };
+
+// What the buyer asked for: answered by a new version, and nothing left to answer once the quote closes.
+const BUYER_REQUESTS: AttentionCode[] = ["CHANGES_REQUESTED", "QUANTITIES_REQUESTED"];
 
 // What a person can do about each item (M4.2). The first action is the suggested one.
 const ATTENTION_ACTIONS = {
@@ -33,6 +40,8 @@ const ATTENTION_ACTIONS = {
   PRODUCT_NOT_ACTIVE: ["editQuote"],
   PRICE_MISMATCH: ["dismiss"],
   CHANGES_REQUESTED: ["revise"],
+  // "Revise with these quantities" is a button of its own: reps may use it too (reviseWithQuantities).
+  QUANTITIES_REQUESTED: ["revise"],
   INVOICE_FAILED: ["retrySend"],
   ORDER_ON_CLOSED_QUOTE: ["dismiss"],
   OUT_OF_STOCK: ["dismiss", "revise"],
@@ -54,5 +63,5 @@ const withoutItems = (current: unknown, codes: AttentionCode[]): AttentionItem[]
   return left.length ? left : null;
 };
 
-export { ATTENTION_ACTIONS, attentionItems, withItem, withoutItems };
-export type { AttentionAction, AttentionCode, AttentionItem };
+export { ATTENTION_ACTIONS, BUYER_REQUESTS, attentionItems, withItem, withoutItems };
+export type { AttentionAction, AttentionCode, AttentionItem, QuantityRequest };

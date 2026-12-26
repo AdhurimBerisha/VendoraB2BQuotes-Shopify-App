@@ -159,6 +159,13 @@ export default function Help() {
               Vendora keeps every version with its own PDF and shows what changed. When you send a new version, the buyer
               sees on the quote link what changed in the items and prices since the last version you sent them.
             </div>
+            <div className={styles.tip}>
+              <strong>Duplicate</strong>To use a quote again, open it and choose <Ui>Duplicate</Ui>.{" "}
+              <Ui>For the same company</Ui> makes a new draft with the same lines, discounts and payment terms at
+              today&apos;s prices. <Ui>For another company</Ui> lets you choose the company: the draft gets that
+              company&apos;s contact, prices and payment terms. Special prices and custom items are copied only if both
+              use the same currency. Closed quotes work too, so any quote can serve as a template.
+            </div>
             <p>
               A quote expires at the end of its expiry date, in your store&apos;s time zone. The default is 30 days:
               change it on the quote or in <Ui>Settings → General</Ui>. <Ui>Settings → Branding</Ui> sets the logo,
@@ -279,6 +286,12 @@ export default function Help() {
                 reaches them in an email from your store (Shopify&apos;s invoice email, with a link to reply); the buyer
                 answers on the quote link or the customer account page, and the rep gets an email. A buyer&apos;s{" "}
                 <Ui>Request changes</Ui> shows in the thread too.
+              </li>
+              <li>
+                On the quote link the buyer can also use <Ui>Ask for other quantities</Ui>. The quote and its price stay
+                as they are; you see the numbers on the quote page. <Ui>Revise with these quantities</Ui> starts a new
+                version with them at today&apos;s prices. Your own prices and discounts stay, also when the quantity
+                went down, so check them before you submit.
               </li>
               <li>
                 <Ui>Reserve stock while a quote is open</Ui> (in <Ui>Settings → General</Ui>) makes draft orders hold the
@@ -414,6 +427,11 @@ export default function Help() {
                     <td>The buyer asked for changes</td>
                     <td>The buyer sent a change request from their account.</td>
                     <td><Ui>Start a new version</Ui></td>
+                  </tr>
+                  <tr>
+                    <td>The buyer asked for other quantities</td>
+                    <td>The buyer sent the quantities they want from the quote link.</td>
+                    <td><Ui>Revise with these quantities</Ui></td>
                   </tr>
                 </tbody>
               </table>

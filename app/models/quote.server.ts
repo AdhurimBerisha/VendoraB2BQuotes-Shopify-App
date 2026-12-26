@@ -10,6 +10,7 @@ import { getCompanyLocation, searchCompanies } from "../shopify/companies.server
 import { getPaymentTermsTemplates, updateDraftOrder } from "../shopify/draft-orders.server";
 import type { Actor, StaffActor, SystemActor } from "./actor";
 import { parseRules } from "./approval";
+import { BUYER_REQUESTS } from "./attention";
 import { clearAttention } from "./attention.server";
 import { audit } from "./audit.server";
 import { can, requireCancel, requirePermission } from "./permissions";
@@ -46,8 +47,8 @@ const transition = async (
     data: { status: to, ...extra },
   });
   if (count !== 1) throw new ConflictError("quote.errors.invalidTransition", { action });
-  // A closed quote has no change request left to answer (it used to stay "needs attention" forever).
-  if (CLOSED_STATUSES.includes(to)) await clearAttention(tx, shop, quoteId, ["CHANGES_REQUESTED"]);
+  // A closed quote has no request left to answer (it used to stay "needs attention" forever).
+  if (CLOSED_STATUSES.includes(to)) await clearAttention(tx, shop, quoteId, BUYER_REQUESTS);
 };
 
 // Closed without an order: queue the delete of its draft order (if any). Call after transition, in the same

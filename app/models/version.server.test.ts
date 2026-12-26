@@ -2,17 +2,19 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vit
 import db from "../db.server";
 import { ConflictError, ForbiddenError } from "../lib/errors";
 import { D } from "../lib/money";
-import { type FakeVariant, fakeShopify } from "../test/fake-shopify";
+import { type FakeCompany, type FakeVariant, fakeShopify } from "../test/fake-shopify";
 import { staff, testShop } from "../test/factories";
 import { decide, saveApprovalRules, submitQuote } from "./approval.server";
 import { DEFAULT_RULES } from "./approval";
 import { redactShop } from "./privacy.server";
-import { cancelQuote, createQuote, getQuote } from "./quote.server";
-import { diffVersions, duplicateQuote, reviseQuote, saveDraftLines } from "./version.server";
+import { type AttentionItem, attentionItems } from "./attention";
+import { cancelQuote, createQuote, getQuote, transition } from "./quote.server";
+import { type DraftLineInput, diffVersions, duplicateQuote, reviseQuote, reviseWithQuantities, saveDraftLines } from "./version.server";
 
 const VARIANT = "gid://shopify/ProductVariant/1";
 const variants: Record<string, FakeVariant> = { [VARIANT]: { price: "100.00" } };
-const shopify = fakeShopify({ variants });
+const others: Record<string, FakeCompany> = {};
+const shopify = fakeShopify({ variants, others });
 
 // M10.2: costs fall back to the shop's offline token when the staff member's is refused.
 vi.mock("../shopify.server", async (original) => ({
@@ -468,6 +470,158 @@ test("custom lines: saved without a product, priced as entered, kept by revise a
   expect((await getQuote(SHOP, id)).currentVersion!.total.toFixed(2)).toBe("240.95");
 });
 
+describe("M13.4: duplicate for another company", () => {
+  const HOME = "gid://shopify/CompanyLocation/1";
+  const GLOBEX = "gid://shopify/CompanyLocation/2";
+  const SECOND = "gid://shopify/ProductVariant/34";
+
+  const globex = (currencyCode: string, prices: Record<string, string>) => ({
+    location: {
+      id: GLOBEX,
+      name: "HQ",
+      currency: currencyCode,
+      shippingAddress: { countryCode: "DE" },
+      company: {
+        id: "gid://shopify/Company/2",
+        name: "Globex",
+        mainContact: { id: "gid://shopify/CompanyContact/2", customer: { id: "gid://shopify/Customer/2" } },
+      },
+      buyerExperienceConfiguration: {
+        paymentTermsTemplate: { id: "gid://shopify/PaymentTermsTemplate/7", name: "Net 60" },
+        deposit: { percentage: 25 },
+      },
+    },
+    variants: Object.fromEntries(Object.entries(prices).map(([id, price]) => [id, { price, currencyCode }])),
+  });
+
+  // 3 × 90 (catalog 100) − 5 %, an optional 10 × 8 from an own price break, freight; 2 % off the quote.
+  const sourceQuote = async () => {
+    variants[SECOND] = { price: "10.00" };
+    const quote = await createQuote(rep(), { locationId: HOME });
+    await saveDraftLines(
+      rep(),
+      quote.id,
+      0,
+      [
+        { variantId: VARIANT, quantity: 3, overridePrice: D(90), discountPct: D(5) },
+        { variantId: SECOND, quantity: 10, priceBreaks: [{ minimumQuantity: 10, price: D(8) }], choice: "OPTIONAL" },
+        { custom: { title: "Freight", price: D("45.50"), cost: D(30) }, quantity: 1 },
+      ],
+      D(2),
+    );
+    await db.quote.update({
+      where: { id: quote.id },
+      data: {
+        paymentTermsTemplateId: "gid://shopify/PaymentTermsTemplate/4",
+        paymentTermsName: "Net 30",
+        depositPct: 20,
+        poNumber: "PO-7",
+        attention: [{ code: "CHANGES_REQUESTED", message: "Cheaper, please", at: new Date().toISOString() }],
+        currentVersion: { update: { note: "For Fake Co only", internalNote: "Written by the buyer" } },
+      },
+    });
+    return quote.id;
+  };
+
+  const linesOf = async (id: string) =>
+    (await getQuote(SHOP, id)).currentVersion!.lines.map((line) => [
+      line.titleSnapshot,
+      line.quantity,
+      line.catalogPrice.toFixed(2),
+      line.overridePrice?.toFixed(2) ?? null,
+      line.discountPct?.toString() ?? null,
+      line.ownPriceBreaks,
+      line.choice,
+      line.lineTotal.toFixed(2),
+    ]);
+
+  test("that company's contact, prices and terms with the quote's lines and special prices; nothing of the first buyer", async () => {
+    others[GLOBEX] = globex("USD", { [VARIANT]: "95.00", [SECOND]: "9.00" });
+    const sourceId = await sourceQuote();
+    const before = await getQuote(SHOP, sourceId);
+
+    const { id, ...leftOut } = await duplicateQuote(rep(), sourceId, GLOBEX);
+
+    expect(leftOut).toEqual({ dropped: 0, pricesLost: false });
+    const copy = await getQuote(SHOP, id);
+    expect(copy).toMatchObject({
+      status: "DRAFT",
+      companyId: "gid://shopify/Company/2",
+      companyLocationId: GLOBEX,
+      companyContactId: "gid://shopify/CompanyContact/2",
+      contactCustomerId: "gid://shopify/Customer/2",
+      currencyCode: "USD",
+      paymentTermsTemplateId: "gid://shopify/PaymentTermsTemplate/7",
+      paymentTermsName: "Net 60",
+      depositPct: 25,
+      assignedToUserId: 1n,
+      poNumber: null,
+      attention: null,
+      currentVersion: { versionNumber: 1, note: null, internalNote: null },
+    });
+    expect(await linesOf(id)).toEqual([
+      ["Product 1", 3, "95.00", "90.00", "5", false, null, "256.50"],
+      ["Product 34", 10, "9.00", null, null, true, "OPTIONAL", "80.00"],
+      ["Freight", 1, "45.50", null, null, false, null, "45.50"],
+    ]);
+    // 256.50 + 45.50 − 2 %; the optional line isn't in the total.
+    expect(copy.currentVersion!.total.toFixed(2)).toBe("295.96");
+    expect(await getQuote(SHOP, sourceId)).toEqual(before);
+    expect((await history(sourceId)).at(-1)).toBe("quote.duplicated");
+  });
+
+  test("another currency: special prices, own breaks and custom items are left out and reported; deleted products count apart", async () => {
+    others[GLOBEX] = globex("EUR", { [VARIANT]: "80.00", [SECOND]: "8.50" });
+    const sourceId = await sourceQuote();
+
+    const { id, ...leftOut } = await duplicateQuote(rep(), sourceId, GLOBEX);
+
+    expect(leftOut).toEqual({ dropped: 0, pricesLost: true });
+    expect((await getQuote(SHOP, id)).currencyCode).toBe("EUR");
+    expect(await linesOf(id)).toEqual([
+      ["Product 1", 3, "80.00", null, "5", false, null, "228.00"],
+      ["Product 34", 10, "8.50", null, null, false, "OPTIONAL", "85.00"],
+    ]);
+
+    delete others[GLOBEX].variants[SECOND];
+    expect(await duplicateQuote(rep(), sourceId, GLOBEX)).toMatchObject({ dropped: 1, pricesLost: true });
+    // Only catalog lines and a percentage: nothing was lost.
+    expect(await duplicateQuote(rep(), await draftQuote("10"), GLOBEX)).toMatchObject({ dropped: 0, pricesLost: false });
+  });
+
+  test("the quote's own location, picked from the list, keeps the quote's payment terms", async () => {
+    const { id } = await duplicateQuote(rep(), await sourceQuote(), HOME);
+    expect(await getQuote(SHOP, id)).toMatchObject({ companyLocationId: HOME, paymentTermsName: "Net 30", depositPct: 20, poNumber: null });
+  });
+
+  test("approval compares with the new company's prices: 10 % off here can be 31 % off there", async () => {
+    others[GLOBEX] = globex("USD", { [VARIANT]: "130.00" });
+    const quote = await createQuote(rep(), { locationId: HOME });
+    await saveDraftLines(rep(), quote.id, 0, [{ variantId: VARIANT, quantity: 1, overridePrice: D(90) }], null);
+    const { id } = await duplicateQuote(rep(), quote.id, GLOBEX);
+
+    await submitQuote(rep(), quote.id);
+    await submitQuote(rep(), id);
+
+    expect((await getQuote(SHOP, quote.id)).status).toBe("APPROVED");
+    expect((await getQuote(SHOP, id)).status).toBe("PENDING_APPROVAL");
+  });
+
+  test("no main contact, or a location that doesn't exist: an error and no new quote", async () => {
+    const sourceId = await sourceQuote();
+    const quotes = () => db.quote.count({ where: { shop: SHOP } });
+    const before = await quotes();
+    const { location, variants: prices } = globex("USD", { [VARIANT]: "95.00" });
+
+    others[GLOBEX] = { location: { ...location, company: { ...location.company, mainContact: null } }, variants: prices };
+    await expect(duplicateQuote(rep(), sourceId, GLOBEX)).rejects.toMatchObject({ key: "quote.errors.noMainContact" });
+    others[GLOBEX] = { location: null, variants: prices };
+    await expect(duplicateQuote(rep(), sourceId, GLOBEX)).rejects.toMatchObject({ key: "quote.errors.locationNotFound" });
+
+    expect(await quotes()).toBe(before);
+  });
+});
+
 // diffVersions compares lines as shown; these tests show money as the plain number.
 const plain = (value: { toString: () => string }) => value.toString();
 const shown = (quantity: number, unitPrice: string, lineTotal: string, more: Record<string, unknown> = {}) => ({
@@ -637,4 +791,158 @@ test("Shopify's quantity breaks changed since editing: re-priced, user must revi
 
   await submitQuote(rep(), id); // unchanged since: goes through
   expect((await getQuote(SHOP, id)).status).toBe("APPROVED");
+});
+
+describe("M13.3: revise with the quantities the buyer asked for", () => {
+  const SECOND = "gid://shopify/ProductVariant/33";
+
+  beforeEach(() => {
+    variants[SECOND] = { price: "50.00" };
+  });
+  afterAll(() => {
+    delete variants[SECOND];
+  });
+
+  // The item requestQuantities saves, for quantities in line order.
+  const requestItem = async (id: string, quantities: number[]): Promise<AttentionItem> => {
+    const version = (await getQuote(SHOP, id)).currentVersion!;
+    const lines = version.lines.flatMap((line, index) =>
+      line.quantity === quantities[index] ? [] : [{ id: line.id, quantity: quantities[index] }],
+    );
+    return { code: "QUANTITIES_REQUESTED", message: "numbers", data: { versionId: version.id, lines }, at: new Date().toISOString() };
+  };
+  // A SENT quote with these lines, whose buyer asked for `quantities`.
+  const requestedQuote = async (input: DraftLineInput[], quantities: number[], quoteDiscountPct: string | null = null) => {
+    const { id } = await createQuote(rep(), { locationId: "gid://shopify/CompanyLocation/1" });
+    await saveDraftLines(rep(), id, 0, input, quoteDiscountPct ? D(quoteDiscountPct) : null);
+    const { currentVersionId } = await getQuote(SHOP, id);
+    await db.quoteVersion.update({ where: { id: currentVersionId! }, data: { lockedAt: new Date() } });
+    return db.quote.update({ where: { id }, data: { status: "SENT", attention: [await requestItem(id, quantities)] } });
+  };
+  const codes = (attention: unknown) => attentionItems(attention).map((item) => item.code);
+  // Refused or failed: the quote is still SENT on the version it had, and the request is still there.
+  const expectUntouched = async (before: { id: string; currentVersionId: string | null }) => {
+    const quote = await getQuote(SHOP, before.id);
+    expect(quote).toMatchObject({ status: "SENT", currentVersionId: before.currentVersionId });
+    expect(codes(quote.attention)).toEqual(["QUANTITIES_REQUESTED"]);
+    return quote;
+  };
+
+  test("a rep gets a new draft: today's price breaks for the new quantity, their own prices, discounts and line types kept", async () => {
+    const sent = await requestedQuote(
+      [
+        { variantId: VARIANT, quantity: 10 },
+        { variantId: SECOND, quantity: 10, overridePrice: D(40), discountPct: D(10) },
+        { variantId: SECOND, quantity: 1, choice: "OPTIONAL" },
+        { custom: { title: "Training", price: D(75), cost: D(30) }, quantity: 2 },
+      ],
+      [20, 5, 1, 3],
+      "5",
+    );
+    variants[VARIANT] = { price: "100.00", priceBreaks: [{ minimumQuantity: 20, price: "90.00" }] };
+
+    await reviseWithQuantities(rep(), sent.id, sent.lockVersion);
+
+    const quote = await getQuote(SHOP, sent.id);
+    expect(quote.status).toBe("DRAFT");
+    expect(quote.attention).toBeNull();
+    const version = quote.currentVersion!;
+    expect(version).toMatchObject({ versionNumber: 2, lockedAt: null });
+    expect(version.quoteDiscountPct?.toString()).toBe("5");
+    expect(
+      version.lines.map((line) => [line.quantity, line.lineTotal.toFixed(2), line.overridePrice?.toString() ?? null, line.discountPct?.toString() ?? null, line.choice]),
+    ).toEqual([
+      [20, "1800.00", null, null, null], // 20 × 90.00
+      [5, "180.00", "40", "10", null], // 5 × 40.00 − 10 %
+      [1, "50.00", null, null, "OPTIONAL"],
+      [3, "225.00", null, null, null],
+    ]);
+    expect(version.lines[3].unitCost?.toString()).toBe("30");
+    expect(version.subtotal.toFixed(2)).toBe("2205.00"); // without the optional line
+    expect(version.total.toFixed(2)).toBe("2094.75");
+    // The version the buyer has is unchanged.
+    const old = await db.quoteLine.findMany({ where: { versionId: sent.currentVersionId! }, orderBy: { position: "asc" } });
+    expect(old.map((line) => line.quantity)).toEqual([10, 10, 1, 2]);
+    expect(await history(sent.id)).toContain("quote.revised");
+  });
+
+  test("a quantity below the minimum becomes the usual line problem on the draft", async () => {
+    const sent = await requestedQuote([{ variantId: VARIANT, quantity: 10 }], [3]);
+    variants[VARIANT] = { price: "100.00", quantityRule: { minimum: 5, maximum: null, increment: 5 } };
+    await reviseWithQuantities(rep(), sent.id, sent.lockVersion);
+    expect((await getQuote(SHOP, sent.id)).currentVersion!.lines[0].problems).toEqual(["QTY_BELOW_MIN"]);
+  });
+
+  test("Shopify fails or a product was deleted: still SENT, the request is still there", async () => {
+    const sent = await requestedQuote([{ variantId: VARIANT, quantity: 2 }, { variantId: SECOND, quantity: 2 }], [5, 2]);
+
+    shopify.failNext("VendoraVariantPrices", "accessDenied");
+    await expect(reviseWithQuantities(rep(), sent.id, sent.lockVersion)).rejects.toThrow();
+    await expectUntouched(sent);
+
+    delete variants[SECOND];
+    await expect(reviseWithQuantities(rep(), sent.id, sent.lockVersion)).rejects.toMatchObject({ key: "quote.errors.variantNotFound" });
+    expect((await expectUntouched(sent)).versions).toHaveLength(1);
+  });
+
+  test("two clicks at once: one new version", async () => {
+    const sent = await requestedQuote([{ variantId: VARIANT, quantity: 2 }], [5]);
+    const results = await Promise.allSettled([1, 2].map(() => reviseWithQuantities(rep(), sent.id, sent.lockVersion)));
+    expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(results.find((result) => result.status === "rejected")?.reason).toBeInstanceOf(ConflictError);
+    const quote = await getQuote(SHOP, sent.id);
+    expect(quote.versions).toHaveLength(2);
+    expect(quote.currentVersion!.lines.map((line) => line.quantity)).toEqual([5]);
+  });
+
+  test("revised and sent again while Shopify was answering: refused, nothing overwritten", async () => {
+    const sent = await requestedQuote([{ variantId: VARIANT, quantity: 2 }], [5]);
+    const original = shopify.admin.graphql;
+    const spy = vi.spyOn(shopify.admin, "graphql").mockImplementationOnce(async (...args) => {
+      await reviseQuote(manager(), sent.id);
+      await db.quote.update({ where: { id: sent.id }, data: { status: "SENT" } });
+      return original(...args);
+    });
+    try {
+      await expect(reviseWithQuantities(rep(), sent.id, sent.lockVersion)).rejects.toMatchObject({ key: "quote.errors.changedByOther" });
+    } finally {
+      spy.mockRestore();
+    }
+    const quote = await getQuote(SHOP, sent.id);
+    expect(quote.status).toBe("SENT");
+    expect(quote.versions).toHaveLength(2);
+    expect(quote.currentVersion!.lines.map((line) => line.quantity)).toEqual([2]);
+  });
+
+  test("the buyer asked again after the page loaded: refused, then the new numbers are used", async () => {
+    const sent = await requestedQuote([{ variantId: VARIANT, quantity: 2 }], [5]);
+    const again = await db.quote.update({
+      where: { id: sent.id },
+      data: { attention: [await requestItem(sent.id, [8])], lockVersion: { increment: 1 } },
+    });
+    await expect(reviseWithQuantities(rep(), sent.id, sent.lockVersion)).rejects.toMatchObject({ key: "quote.errors.changedByOther" });
+    await expectUntouched(sent);
+
+    await reviseWithQuantities(rep(), sent.id, again.lockVersion);
+    expect((await getQuote(SHOP, sent.id)).currentVersion!.lines.map((line) => line.quantity)).toEqual([8]);
+  });
+
+  test("no request on the quote (or already answered): a conflict, no new version", async () => {
+    const sent = await requestedQuote([{ variantId: VARIANT, quantity: 2 }], [5]);
+    await reviseQuote(rep(), sent.id); // the normal "Revise (new version)" answers it too
+    expect((await getQuote(SHOP, sent.id)).attention).toBeNull();
+    await expect(reviseWithQuantities(rep(), sent.id, sent.lockVersion)).rejects.toMatchObject({ key: "attention.errors.gone" });
+    expect((await getQuote(SHOP, sent.id)).versions).toHaveLength(2);
+  });
+
+  test.each([
+    ["order", "ORDERED"],
+    ["decline", "DECLINED"],
+    ["expire", "EXPIRED"],
+    ["cancel", "CANCELLED"],
+  ] as const)("%s closes the quote and clears the request", async (action, status) => {
+    const sent = await requestedQuote([{ variantId: VARIANT, quantity: 2 }], [5]);
+    await db.$transaction((tx) => transition(tx, SHOP, sent.id, action, status));
+    expect(await getQuote(SHOP, sent.id)).toMatchObject({ status, attention: null });
+  });
 });

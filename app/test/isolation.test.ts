@@ -28,7 +28,7 @@ import {
 import { saveBranding, saveGeneralSettings } from "../models/shop.server";
 import { setDiscountLimit, setRole } from "../models/staff.server";
 import { giveUpInvoice, giveUpSync, requestSync, sendQuote } from "../models/sync.server";
-import { duplicateQuote, refreshPrices, reviseQuote, saveDraftLines } from "../models/version.server";
+import { duplicateQuote, refreshPrices, reviseQuote, reviseWithQuantities, saveDraftLines } from "../models/version.server";
 import { requestQuoteAgain } from "../models/quote-request.server";
 import { processWebhook } from "../models/webhooks.server";
 import { staff, testQuote, testShop } from "./factories";
@@ -78,6 +78,8 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "jobs.retryFailedJob": "jobs.server.test.ts",
   "messages.addMessage": NA("internal; every caller found the quote in its shop first"),
   "messages.buyerEmail": NA("internal; every caller found the quote in its shop first"),
+  "messages.buyerMayWrite": NA("rate limit counter, no stored data"),
+  "messages.cleanText": NA("pure"),
   "messages.listMessages": NA("where { shop, quoteId }"),
   "messages.postBuyerMessage": NA("takes a quote the caller already found for the buyer"),
   "messages.postStaffMessage": HERE,
@@ -104,6 +106,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "public-quote.notFound": NA("pure"),
   "public-quote.postPublicMessage": NA("quote and shop from the signed token (findPublicQuote)"),
   "public-quote.recordView": NA("takes a quote already found by findPublicQuote"),
+  "public-quote.requestQuantities": NA("quote and shop from the signed token (findPublicQuote)"),
   "quote-request.createQuoteFromFlow": NA("creates in the shop Flow signed for; dedupe lookup is shop-scoped"),
   "quote-request.createRequestedQuote": NA("creates; location checked against the buyer in Shopify"),
   "quote-request.parseFlowLines": NA("pure"),
@@ -168,6 +171,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "version.priceLines": NA("Shopify prices with the shop's own admin client"),
   "version.refreshPrices": HERE,
   "version.reviseQuote": HERE,
+  "version.reviseWithQuantities": HERE,
   "version.saveDraftLines": HERE,
   "version.toLineInput": NA("pure"),
   "webhook-events.forgetWebhook": NA("keyed by Shopify's webhook id"),
@@ -246,6 +250,7 @@ describe("shop B can't touch shop A's quote", () => {
     ["saveDraftLines", () => saveDraftLines(actorB(), QUOTE_A, 0, [], null), NotFoundError],
     ["refreshPrices", () => refreshPrices(actorB(), QUOTE_A), NotFoundError],
     ["reviseQuote", () => reviseQuote(actorB(), QUOTE_A), NotFoundError],
+    ["reviseWithQuantities", () => reviseWithQuantities(actorB(), QUOTE_A, 0), NotFoundError],
     ["duplicateQuote", () => duplicateQuote(actorB(), QUOTE_A), NotFoundError],
     ["requestSync", () => requestSync(actorB(), QUOTE_A), Error],
     ["sendQuote", () => sendQuote(actorB(), QUOTE_A, ""), NotFoundError],
@@ -319,6 +324,7 @@ test("a VIEWER can't call any function that changes data", async () => {
     ["saveApprovalRules", () => saveApprovalRules(viewer, parseRules(null))],
     ["saveDraftLines", () => saveDraftLines(viewer, QUOTE_A, 0, [], null)],
     ["reviseQuote", () => reviseQuote(viewer, QUOTE_A)],
+    ["reviseWithQuantities", () => reviseWithQuantities(viewer, QUOTE_A, 0)],
     ["duplicateQuote", () => duplicateQuote(viewer, QUOTE_A)],
     ["requestSync", () => requestSync(viewer, QUOTE_A)],
     ["sendQuote", () => sendQuote(viewer, QUOTE_A, "")],

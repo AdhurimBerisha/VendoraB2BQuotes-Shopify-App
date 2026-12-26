@@ -3,16 +3,20 @@ import type { QuoteLine } from "@prisma/client";
 import db from "../db.server";
 import { getBoss } from "../jobs/queue.server";
 import { ConflictError, UserError } from "../lib/errors";
+import { createI18n } from "../lib/i18n";
 import { D, type Money } from "../lib/money";
 import { getDraftOrder } from "../shopify/draft-orders.server";
 import { clientIp, rateLimit } from "../lib/rate-limit.server";
 import { isLinkOpen, verifyQuoteToken } from "../lib/signed-token.server";
 import { unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
+import type { QuantityRequest } from "./attention";
+import { raise } from "./attention.server";
 import { audit } from "./audit.server";
-import { postBuyerMessage } from "./messages.server";
+import { addMessage, buyerMayWrite, cleanText, postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
 import { buyerSelection, storedPriced, totals } from "./pricing";
+import { lineName } from "./quote";
 import { savePoNumber } from "./quote.server";
 import { queueSync, runSync } from "./sync.server";
 import { diffVersions } from "./version.server";
@@ -29,6 +33,7 @@ const PUBLIC_HEADERS = {
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+const MAX_LISTED = 20; // M13.3: changed lines named in the thread and the banner; the rest are only counted
 
 // Bad, expired and unknown links all get the same 404, so nothing leaks.
 const notFound = () => new Response("Not found", { status: 404, headers: PUBLIC_HEADERS });
@@ -215,5 +220,68 @@ const postPublicMessage = async (request: Request, token: string, body: string):
   return "sent";
 };
 
-export { PUBLIC_HEADERS, acceptPublicQuote, changesSinceSent, findPublicQuote, notFound, postPublicMessage, recordView };
+// M13.3: the buyer asks for other quantities (line id → quantity, whole numbers checked by the route). The quote,
+// its price and its checkout stay as they are: the numbers go to the thread and to an attention item, and staff
+// start a new version with them (reviseWithQuantities). Returns what to tell the buyer after the reload.
+const requestQuantities = async (
+  request: Request,
+  token: string,
+  wanted: ReadonlyMap<string, number>,
+  note: string,
+): Promise<"requested" | "unchanged" | "limited" | "closed"> => {
+  const { quote, version, superseded } = await findPublicQuote(request, token);
+  if (superseded || quote.status !== "SENT") return "closed";
+  if ([...wanted.keys()].some((id) => !version.lines.some((line) => line.id === id))) throw new UserError("errors.invalidInput");
+  const text = cleanText(note);
+  const { t } = createI18n("en"); // ponytail: English only until a second language exists
+  const changed = version.lines.flatMap((line) => {
+    const to = wanted.get(line.id) ?? line.quantity;
+    return to === line.quantity
+      ? []
+      : [{ id: line.id, title: lineName(line.titleSnapshot, line.choice, t), from: line.quantity, to }];
+  });
+  if (changed.length === 0) return "unchanged";
+  if (!buyerMayWrite(quote.shop, quote.id, clientIp(request))) return "limited";
+
+  const listed = changed.slice(0, MAX_LISTED).map((line) => t("publicQuote.quantities.change", line));
+  if (changed.length > MAX_LISTED) listed.push(t("publicQuote.quantities.more", { count: changed.length - MAX_LISTED }));
+  const message = [t("publicQuote.quantities.message"), ...listed, ...(text ? ["", text] : [])].join("\n");
+  const data: QuantityRequest = { versionId: version.id, lines: changed.map((line) => ({ id: line.id, quantity: line.to })) };
+  // Whoever holds the link acts for the quote's contact (as in recordView).
+  const actor: CustomerActor = { type: "CUSTOMER", shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
+
+  await getBoss(); // start pg-boss outside the transaction (see enqueue)
+  const saved = await db.$transaction(async (tx) => {
+    // Still waiting for the buyer on this version: a revise, cancel or payment since the page loaded wins.
+    // The new lockVersion stops a rep who is revising with the numbers of an earlier request.
+    const { count } = await tx.quote.updateMany({
+      where: { id: quote.id, shop: quote.shop, status: "SENT", currentVersionId: version.id },
+      data: { lockVersion: { increment: 1 } },
+    });
+    if (count !== 1) return false;
+    // The note is only in the thread, where customer redaction finds it.
+    await raise(tx, quote.shop, quote.id, { code: "QUANTITIES_REQUESTED", message: listed.join(", "), data });
+    await addMessage(tx, actor, quote.id, message, false);
+    await audit(tx, actor, quote.id, "quote.quantities_requested", {
+      version: version.versionNumber,
+      lines: changed.map(({ title, from, to }) => ({ title, from, to })),
+    });
+    await notify(tx, quote.shop, "changesRequested", { kind: "user", userId: quote.assignedToUserId }, { quoteId: quote.id, comment: message });
+    return true;
+  });
+  if (!saved) return "closed";
+  logger.info({ shop: quote.shop, quoteId: quote.id, lines: changed.length }, "buyer asked for other quantities");
+  return "requested";
+};
+
+export {
+  PUBLIC_HEADERS,
+  acceptPublicQuote,
+  changesSinceSent,
+  findPublicQuote,
+  notFound,
+  postPublicMessage,
+  recordView,
+  requestQuantities,
+};
 export type { ViewSource };
