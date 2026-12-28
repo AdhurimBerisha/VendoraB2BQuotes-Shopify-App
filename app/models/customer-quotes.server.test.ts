@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import db from "../db.server";
-import { enqueue } from "../jobs/queue.server";
+import { enqueue, getBoss } from "../jobs/queue.server";
 import { recordSent, testQuote, testShop } from "../test/factories";
 import type { CustomerActor } from "./actor";
 import { attentionItems } from "./attention";
@@ -295,4 +295,19 @@ test("a sent quote staff are revising shows under Open as UPDATING, without the 
     expect(quote).toMatchObject({ status: "UPDATING", total: "0", paymentTerms: null, pdfUrl: null, invoiceUrl: null });
   }
   expect((await listCustomerQuotes(SHOP, [company], { view: "past" })).quotes).toEqual([]);
+});
+
+test("a change request that crosses with a revise or cancel is refused and leaves nothing behind", async () => {
+  for (const status of ["DRAFT", "CANCELLED"]) {
+    const quote = await sentQuote();
+    // Between reading the quote and saving the request.
+    vi.mocked(getBoss).mockImplementationOnce(async () => {
+      await db.quote.update({ where: { id: quote.id }, data: { status } });
+      return {} as Awaited<ReturnType<typeof getBoss>>;
+    });
+    expect(await statusOf(customerAction(actor, [COMPANY_A], quote.id, "changes", "10 more"))).toBe(409);
+    expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).attention).toBeNull();
+    expect(await db.quoteMessage.count({ where: { quoteId: quote.id } })).toBe(0);
+  }
+  expect(enqueueMock).not.toHaveBeenCalled();
 });

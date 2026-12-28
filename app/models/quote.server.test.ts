@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 import db from "../db.server";
 import { ConflictError, ForbiddenError, NotFoundError, UserError } from "../lib/errors";
@@ -15,6 +15,7 @@ import {
   listQuotes,
   locationTerms,
   savePaymentTerms,
+  setExpiry,
   setPoNumber,
   transition,
   viewFilters,
@@ -472,4 +473,34 @@ test("M10.7: bulk actions run each quote through its own function and count what
     skipped: [{ key: "quote.errors.invalidTransition", count: 1 }],
   });
   expect((await getQuote(SHOP, draft.id)).status).toBe("CANCELLED");
+});
+
+test("a new expiry moves the stock reservation; a Shopify failure changes nothing; a draft order that's gone doesn't block", async () => {
+  const shop = (await testShop({ timezone: "UTC", reserveInventory: true })).id;
+  try {
+    const own = fakeShopify();
+    const draft = own.seedDraft({ tags: [], companyId: "gid://shopify/Company/1", locationId: "gid://shopify/CompanyLocation/1" });
+    const quote = await testQuote(shop, { overrides: { status: "SENT", draftOrderId: draft.id } });
+    const expiry = async () => (await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).expiresAt?.toISOString();
+
+    await setExpiry(staff(shop, own.admin), quote.id, "2099-06-01");
+    const saved = await expiry();
+    expect(saved).toMatch(/^2099-06-01T23:59/);
+    expect(own.drafts[0].input).toMatchObject({ reserveInventoryUntil: saved });
+
+    vi.spyOn(own.admin, "graphql").mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(setExpiry(staff(shop, own.admin), quote.id, "2099-07-01")).rejects.toThrow("quote.errors.expiryNotSynced");
+    expect(await expiry()).toBe(saved);
+
+    own.drafts.length = 0; // deleted in Shopify
+    await setExpiry(staff(shop, own.admin), quote.id, "2099-07-01");
+    expect(await expiry()).toMatch(/^2099-07-01/);
+
+    await db.shop.update({ where: { id: shop }, data: { reserveInventory: false } });
+    const updates = own.calls.update;
+    await setExpiry(staff(shop, own.admin), quote.id, "2099-08-01");
+    expect(own.calls.update).toBe(updates); // nothing reserved: no call
+  } finally {
+    await redactShop(shop);
+  }
 });
