@@ -6,6 +6,7 @@ import db from "../db.server";
 import { addDaysEndOfDay, endOfLocalDay, localDateString } from "../lib/dates";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { enqueue, getBoss } from "../jobs/queue.server";
+import { ShopifyUserErrors } from "../shopify/client.server";
 import { getCompanyLocation, searchCompanies } from "../shopify/companies.server";
 import { getPaymentTermsTemplates, updateDraftOrder } from "../shopify/draft-orders.server";
 import type { Actor, StaffActor, SystemActor } from "./actor";
@@ -325,15 +326,28 @@ const cancelQuote = async (actor: StaffActor, quoteId: string, reason?: string) 
 
 const OPEN: QuoteStatus[] = ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"];
 
+// Stock reserved by the draft order is held until the quote expires, so a new expiry date goes there too.
+const moveReservation = async (admin: AdminApiContext, draftOrderId: string, expiresAt: Date) => {
+  try {
+    await updateDraftOrder(admin, draftOrderId, { reserveInventoryUntil: expiresAt.toISOString() });
+  } catch (error) {
+    logger.warn({ draftOrderId, error: String(error) }, "stock reservation not moved");
+    // Refused: the draft order is gone or paid, so there's no reservation to move.
+    if (!(error instanceof ShopifyUserErrors)) throw new UserError("quote.errors.expiryNotSynced");
+  }
+};
+
 // New expiry: the end of a shop-local day ("YYYY-MM-DD"), while the quote is still open.
-// ponytail: a SENT quote's draft order keeps its old reserveInventoryUntil until the next sync;
-// re-sync here if merchants use reserved stock with changed expiries.
 const setExpiry = async (actor: StaffActor, quoteId: string, localDate: string) => {
   requirePermission(actor, "quote.edit");
   const shop = await db.shop.findUniqueOrThrow({ where: { id: actor.shop } });
   const expiresAt = endOfLocalDay(localDate, shop.timezone);
   if (!expiresAt) throw new UserError("quote.errors.invalidDate");
   if (expiresAt < new Date()) throw new UserError("quote.errors.expiryInPast");
+  if (shop.reserveInventory) {
+    const quote = await db.quote.findFirst({ where: { id: quoteId, shop: actor.shop, status: { in: OPEN } } });
+    if (quote?.draftOrderId) await moveReservation(actor.admin, quote.draftOrderId, expiresAt); // first: if it fails, nothing changed
+  }
   await db.$transaction(async (tx) => {
     const { count } = await tx.quote.updateMany({
       where: { id: quoteId, shop: actor.shop, status: { in: OPEN } },

@@ -38,6 +38,13 @@ const MAX_LISTED = 20; // M13.3: changed lines named in the thread and the banne
 // Bad, expired and unknown links all get the same 404, so nothing leaks.
 const notFound = () => new Response("Not found", { status: 404, headers: PUBLIC_HEADERS });
 
+// What the page tells the buyer about the quote itself (a publicQuote.* text), or null while nothing is special.
+const buyerNotice = (status: string, superseded: boolean) => {
+  if (status === "CANCELLED" || status === "EXPIRED") return "unavailable"; // no newer version is coming either
+  if (!superseded) return null;
+  return PREPARING.includes(status) ? "updating" : "superseded"; // a newer version: not sent yet, or sent
+};
+
 // The quote behind a signed link (M3.2). Throws 429 or 404 Responses.
 // The shop comes from the signed token, never from the URL.
 const findPublicQuote = async (request: Request, token: string) => {
@@ -60,15 +67,13 @@ const findPublicQuote = async (request: Request, token: string) => {
     db.shop.findUnique({ where: { id: payload.shop } }),
   ]);
   const version = quote?.versions[0];
-  if (!quote || !version || !shop || shop.uninstalledAt || !isLinkOpen(quote.expiresAt)) {
+  if (!quote || !version || !shop || shop.uninstalledAt || !isLinkOpen(quote.expiresAt, payload.exp)) {
     logger.info({ shop: payload.shop, quoteId: payload.quoteId, version: payload.version }, "public quote not found");
     throw notFound();
   }
   // A newer version exists: the old link shows no data.
   const superseded = quote.currentVersionId !== version.id;
-  // … and staff haven't sent it yet.
-  const updating = superseded && PREPARING.includes(quote.status);
-  return { quote, version, shop, superseded, updating };
+  return { quote, version, shop, superseded, notice: buyerNotice(quote.status, superseded) };
 };
 
 type ViewSource = "page" | "pdf" | "account";

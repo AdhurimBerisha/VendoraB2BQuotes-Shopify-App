@@ -469,13 +469,13 @@ test("v1 link after v2 exists: superseded, no lines or total", async () => {
 
   const result = await get(tokenFor(SHOP_A, quote.id, 1));
 
-  expect(result.data).toEqual({ superseded: true, updating: false, label: expect.any(String), version: 1, quote: null });
+  expect(result.data).toEqual({ superseded: true, notice: "superseded", label: expect.any(String), version: 1, quote: null });
   expect(await views(SHOP_A, quote.id)).toBe(0);
 
   // v2 isn't sent yet: "being updated", still nothing of v2.
   for (const status of ["DRAFT", "PENDING_APPROVAL", "APPROVED"]) {
     await db.quote.update({ where: { id: quote.id }, data: { status } });
-    expect((await get(tokenFor(SHOP_A, quote.id, 1))).data).toMatchObject({ superseded: true, updating: true, quote: null });
+    expect((await get(tokenFor(SHOP_A, quote.id, 1))).data).toMatchObject({ superseded: true, notice: "updating", quote: null });
   }
 });
 
@@ -497,4 +497,25 @@ test("61st request in a minute from one IP → 429", async () => {
   const ip = randomUUID();
   for (let i = 0; i < 60; i++) expect(await statusOf(get("bad", ip))).toBe(404);
   expect(await statusOf(get("bad", ip))).toBe(429);
+});
+
+test("a cancelled or expired quote says so, on an old link and on the current one", async () => {
+  const quote = await testQuote(SHOP_A, { overrides: { status: "CANCELLED" } });
+  const v2 = await db.quoteVersion.create({ data: { quoteId: quote.id, versionNumber: 2 } });
+  await db.quote.update({ where: { id: quote.id }, data: { currentVersionId: v2.id } });
+
+  for (const status of ["CANCELLED", "EXPIRED"]) {
+    await db.quote.update({ where: { id: quote.id }, data: { status } });
+    expect((await get(tokenFor(SHOP_A, quote.id, 1))).data).toMatchObject({ superseded: true, notice: "unavailable", quote: null });
+    expect((await get(tokenFor(SHOP_A, quote.id, 2))).data).toMatchObject({ superseded: false, notice: "unavailable" });
+  }
+});
+
+test("a link older than 120 days opens while the quote is valid; without an expiry date it stops", async () => {
+  const quote = await testQuote(SHOP_A, { overrides: { status: "SENT", expiresAt: new Date(Date.now() + 86_400_000) } });
+  const token = signQuoteToken({ shop: SHOP_A, quoteId: quote.id, version: 1, exp: Date.now() - 1 });
+
+  expect((await get(token)).data).toMatchObject({ superseded: false, notice: null });
+  await db.quote.update({ where: { id: quote.id }, data: { expiresAt: null } });
+  expect(await statusOf(get(token))).toBe(404);
 });

@@ -150,7 +150,7 @@ const listCustomerQuotes = async (
   const now = Date.now();
   const list = quotes.map((quote) => {
     // The signed link stops working 7 days after expiry (M3.2); don't offer a dead link.
-    const linkAlive = isLinkOpen(quote.expiresAt, now);
+    const linkAlive = !quote.expiresAt || isLinkOpen(quote.expiresAt, now, now); // without a date: signed just now
     const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
       shop,
       quoteId: quote.id,
@@ -210,6 +210,12 @@ const customerAction = async (
       await audit(tx, actor, quote.id, "quote.declined", { reason, message: text });
       await queueDraftDelete(tx, shop, quote.id);
     } else {
+      // Still waiting for the buyer on this version: a revise, cancel or payment since it was read wins.
+      const { count } = await tx.quote.updateMany({
+        where: { id: quote.id, shop, status: "SENT", currentVersionId: quote.currentVersionId },
+        data: { lockVersion: { increment: 1 } },
+      });
+      if (count !== 1) throw new ConflictError("quote.errors.invalidTransition", { action });
       await raise(tx, shop, quote.id, { code: "CHANGES_REQUESTED", message: text });
       await addMessage(tx, actor, quote.id, text, false); // M12.5: the first message of the thread
       await audit(tx, actor, quote.id, "quote.changes_requested", { message: text });

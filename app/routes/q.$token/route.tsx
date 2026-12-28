@@ -31,10 +31,10 @@ const MESSAGE_STATUSES = ["sent", "requested", "limited", "closed"] as const;
 // Public quote page behind a signed link (M3.2). Outside the Shopify admin: plain HTML, no Polaris.
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const token = params.token ?? "";
-  const { quote, version, shop, superseded, updating } = await findPublicQuote(request, token);
+  const { quote, version, shop, superseded, notice } = await findPublicQuote(request, token);
   const label = `${shop.quotePrefix}${quote.number}`;
   if (superseded) {
-    return data({ superseded, updating, label, version: version.versionNumber, quote: null }, { headers: PUBLIC_HEADERS });
+    return data({ superseded, notice, label, version: version.versionNumber, quote: null }, { headers: PUBLIC_HEADERS });
   }
 
   await recordView(quote, version.versionNumber, "page");
@@ -45,7 +45,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   return data(
     {
       superseded,
-      updating,
+      notice,
       label,
       version: version.versionNumber,
       quote: {
@@ -156,7 +156,7 @@ export const meta: MetaFunction<typeof loader> = ({ data: page }) => {
 };
 
 export default function PublicQuote() {
-  const { superseded, updating, label, version, quote } = useLoaderData<typeof loader>();
+  const { superseded, notice, label, version, quote } = useLoaderData<typeof loader>();
   const { t } = createI18n(LOCALE);
   type Line = NonNullable<typeof quote>["lines"][number];
 
@@ -205,9 +205,8 @@ export default function PublicQuote() {
       </a>
       <main id="main" className={styles.main}>
         <h1>{t("publicQuote.title", { number: label, version })}</h1>
-        {superseded || !quote ? (
-          <p role="status">{t(updating ? "publicQuote.updating" : "publicQuote.superseded")}</p>
-        ) : (
+        {notice && <p role="status">{t(`publicQuote.${notice}`)}</p>}
+        {!superseded && quote && (
           <>
             {quote.expiresAt && <p>{t("publicQuote.validUntil", { date: quote.expiresAt })}</p>}
             {quote.paymentTerms && (

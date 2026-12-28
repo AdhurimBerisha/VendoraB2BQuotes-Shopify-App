@@ -15,8 +15,8 @@ const signQuoteToken = (payload: QuoteTokenPayload): string => {
   return `${body}.${hmac(secret, body).toString("base64url")}`;
 };
 
-// The payload, or null for anything wrong (format, signature, expiry). Never throws.
-const verifyQuoteToken = (token: string, now = Date.now()): QuoteTokenPayload | null => {
+// The payload, or null for anything wrong (format, signature). Never throws. Whether it is still open: isLinkOpen.
+const verifyQuoteToken = (token: string): QuoteTokenPayload | null => {
   const [body, sig, extra] = token.split(".");
   if (!body || !sig || extra !== undefined) return null;
   const given = Buffer.from(sig, "base64url");
@@ -33,7 +33,7 @@ const verifyQuoteToken = (token: string, now = Date.now()): QuoteTokenPayload | 
     if (typeof payload !== "object" || payload === null) return null;
     const { shop, quoteId, version, exp } = payload as Record<string, unknown>;
     if (typeof shop !== "string" || typeof quoteId !== "string") return null;
-    if (typeof version !== "number" || typeof exp !== "number" || exp <= now) return null;
+    if (typeof version !== "number" || typeof exp !== "number") return null;
     return { shop, quoteId, version, exp };
   } catch {
     return null;
@@ -42,9 +42,11 @@ const verifyQuoteToken = (token: string, now = Date.now()): QuoteTokenPayload | 
 
 // A quote's link still opens for 7 days after the quote expires. Checked against the quote's date now,
 // not the date when the link was sent: extending the quote keeps the buyer's link working (M13.1).
-const isLinkOpen = (expiresAt: Date | null, now = Date.now()) => !expiresAt || expiresAt.getTime() + 7 * DAY_MS > now;
+// Only a quote without an expiry date uses the date signed into the link (`exp`).
+const isLinkOpen = (expiresAt: Date | null, exp: number, now = Date.now()) =>
+  expiresAt ? expiresAt.getTime() + 7 * DAY_MS > now : exp > now;
 
-// Link for a sent version, signed for 120 days; isLinkOpen usually closes it earlier.
+// Link for a sent version. The 120 days count only for a quote without an expiry date (isLinkOpen).
 const quoteLink = (
   appUrl: string,
   quote: { shop: string; quoteId: string; version: number },

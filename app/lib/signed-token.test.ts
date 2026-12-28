@@ -24,10 +24,6 @@ test("a changed payload with the old signature is rejected", () => {
   expect(verifyQuoteToken(`${body}.${sig}`)).toBeNull();
 });
 
-test("an expired token is rejected", () => {
-  expect(verifyQuoteToken(signQuoteToken({ ...payload, exp: Date.now() - 1 }))).toBeNull();
-});
-
 test("the old secret works during rotation, and stops after", () => {
   vi.stubEnv("APP_SIGNING_SECRET", "old-secret");
   const token = signQuoteToken(payload);
@@ -50,15 +46,17 @@ test("a signed non-object payload is rejected", () => {
   expect(verifyQuoteToken(`${body}.${sig}`)).toBeNull();
 });
 
-test("link: signed for 120 days; open until the quote's expiry + 7 days", () => {
+test("link: open until the quote's expiry + 7 days, also past 120 days; 120 days without an expiry", () => {
   const now = Date.UTC(2026, 0, 1);
   const day = 86_400_000;
-  const expOf = (link: string) => verifyQuoteToken(link.split("/q/")[1], now)?.exp;
+  const expOf = (link: string) => verifyQuoteToken(link.split("/q/")[1])?.exp;
   const base = { shop: "a.myshopify.com", quoteId: "q1", version: 1 };
 
   expect(expOf(quoteLink("https://app.test/", base, now))).toBe(now + 120 * day);
-  expect(isLinkOpen(new Date(now - 7 * day + 1), now)).toBe(true);
-  expect(isLinkOpen(new Date(now - 7 * day), now)).toBe(false);
-  expect(isLinkOpen(null, now)).toBe(true);
+  const signedOut = now - 1; // the 120 days are over
+  expect(isLinkOpen(new Date(now - 7 * day + 1), signedOut, now)).toBe(true);
+  expect(isLinkOpen(new Date(now - 7 * day), now + day, now)).toBe(false);
+  expect(isLinkOpen(null, now + 1, now)).toBe(true);
+  expect(isLinkOpen(null, signedOut, now)).toBe(false);
   expect(quoteLink("https://app.test/", base, now)).toMatch(/^https:\/\/app\.test\/q\/[^/]+$/);
 });
