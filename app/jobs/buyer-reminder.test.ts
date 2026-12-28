@@ -136,6 +136,18 @@ test("the contact can't be read: thrown for a retry, nothing claimed", async () 
   expect(shopify.calls.invoice).toBe(1);
 });
 
+test("the contact was erased (customers/redact): Shopify isn't asked, shown in the history, not tried again", async () => {
+  const shopify = fakeShopify();
+  const graphql = vi.spyOn(shopify.admin, "graphql");
+  const quote = await sentQuote(shopify, { companyContactId: "redacted", contactCustomerId: "redacted" });
+
+  await run(shopify, quote);
+  await run(shopify, quote);
+
+  expect(graphql).not.toHaveBeenCalled();
+  expect(await actions(quote.id)).toEqual(["quote.sent", "quote.buyer_reminded", "quote.buyer_reminder_failed"]);
+});
+
 test("the contact has no email: shown in the history, not tried again", async () => {
   const shopify = fakeShopify({ contactEmail: null });
   const quote = await sentQuote(shopify);

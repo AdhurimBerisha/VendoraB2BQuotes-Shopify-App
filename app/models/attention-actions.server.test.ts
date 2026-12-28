@@ -120,6 +120,19 @@ test("an action that doesn't belong to the code, or an item already gone, is ref
   await expect(resolveAttention(actor, quote.id, "PRICE_MISMATCH", "dismiss")).rejects.toThrow("attention.errors.gone");
 });
 
+test.each(["CHANGES_REQUESTED", "QUANTITIES_REQUESTED"] as const)("%s → dismiss: answered by message, the quote stays sent", async (code) => {
+  const quote = await withAttention({ status: "SENT", syncStatus: "SYNCED" }, { code });
+
+  await resolveAttention(staff(SHOP, fakeShopify().admin), quote.id, code, "dismiss");
+
+  expect(await load(quote.id)).toMatchObject({
+    status: "SENT",
+    syncStatus: "SYNCED",
+    attention: null,
+    currentVersionId: quote.currentVersionId,
+  });
+});
+
 test("a rep can't resolve; another shop's quote is not found", async () => {
   const quote = await withAttention({}, { code: "PRICE_MISMATCH" });
   const otherShop = (await testShop()).id;

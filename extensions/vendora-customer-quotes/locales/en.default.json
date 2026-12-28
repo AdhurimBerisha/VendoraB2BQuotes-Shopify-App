@@ -48,8 +48,10 @@
   "messageSent": "Message sent",
   "messageLimited": "You've sent several messages in a short time. Try again later.",
   "preparing": "We're preparing your quote. Prices will show here once it's ready.",
+  "updating": "This quote is being updated. You'll get an email when the new version is ready.",
   "status": {
     "REQUESTED": "Requested",
+    "UPDATING": "Being updated",
     "SENT": "Awaiting your response",
     "ORDERED": "Ordered",
     "DECLINED": "Declined",

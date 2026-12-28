@@ -12,6 +12,7 @@ import { audit } from "./audit.server";
 import { addMessage, postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
 import { recordView } from "./public-quote.server";
+import { PREPARING } from "./quote";
 import { queueDraftDelete, savePoNumber, transition } from "./quote.server";
 
 // Buyers in the customer account "Quotes" page (M3.4). Drafts and internal states stay hidden.
@@ -20,8 +21,8 @@ import { queueDraftDelete, savePoNumber, transition } from "./quote.server";
 const VIEWS = { open: ["SENT"], past: ["ORDERED", "DECLINED"] } as const;
 const VISIBLE = [...VIEWS.open, ...VIEWS.past];
 // A quote the buyer asked for (storefront, request again) shows under Open as REQUESTED while staff prepare it,
-// so the buyer knows it arrived. Staff's own drafts stay hidden.
-const PREPARING = ["DRAFT", "PENDING_APPROVAL", "APPROVED"];
+// so the buyer knows it arrived. One they were already sent shows as UPDATING while staff make its next version.
+// Staff's own drafts stay hidden.
 const BUYER_SOURCES = ["storefront", "storefront_button", "customer_again"]; // quote.created `source` (quote-request.server.ts)
 const PAGE = 20;
 type CustomerView = keyof typeof VIEWS;
@@ -60,23 +61,32 @@ const authenticateCustomer = async (request: Request) => {
   return { actor, admin, companyIds, cors };
 };
 
-// Quotes of these companies still with staff that a buyer asked for (not staff's own drafts).
-const buyerRequestIds = async (shop: string, companyIds: string[]) => {
+// Quotes of these companies now with staff that a buyer knows about: sent before (UPDATING), or asked for by a
+// buyer (REQUESTED). Not staff's own drafts. Quote id → the status the buyer sees.
+const preparingForBuyer = async (shop: string, companyIds: string[]) => {
+  const shown = new Map<string, "REQUESTED" | "UPDATING">();
   const preparing = await db.quote.findMany({
-    where: { shop, companyId: { in: companyIds }, status: { in: PREPARING } },
+    where: { shop, companyId: { in: companyIds }, status: { in: [...PREPARING] } },
     select: { id: true },
   });
-  if (preparing.length === 0) return [];
-  const created = await db.auditEvent.findMany({
+  if (preparing.length === 0) return shown;
+  const events = await db.auditEvent.findMany({
     where: {
       shop,
-      action: "quote.created",
       quoteId: { in: preparing.map((quote) => quote.id) },
-      OR: BUYER_SOURCES.map((source) => ({ data: { path: ["source"], equals: source } })),
+      OR: [
+        { action: "quote.sent" },
+        ...BUYER_SOURCES.map((source) => ({ action: "quote.created", data: { path: ["source"], equals: source } })),
+      ],
     },
-    select: { quoteId: true },
+    select: { quoteId: true, action: true },
   });
-  return created.flatMap((event) => (event.quoteId ? [event.quoteId] : []));
+  for (const { quoteId, action } of events) {
+    if (!quoteId) continue;
+    if (action === "quote.sent") shown.set(quoteId, "UPDATING");
+    else if (!shown.has(quoteId)) shown.set(quoteId, "REQUESTED");
+  }
+  return shown;
 };
 
 // A draft or a quote waiting for approval expires too, so EXPIRED alone doesn't mean the buyer ever got it.
@@ -110,7 +120,8 @@ const listCustomerQuotes = async (
   const take = page ? PAGE : 50;
   const open = page?.view === "open";
   const lastSent = open ? new Map<string, string>() : await sentThenExpired(shop, companyIds);
-  const extraIds = open ? await buyerRequestIds(shop, companyIds) : [...lastSent.keys()];
+  const preparing = open ? await preparingForBuyer(shop, companyIds) : null;
+  const extraIds = [...(preparing ?? lastSent).keys()];
   const visible = { OR: [{ status: { in: page ? [...VIEWS[page.view]] : VISIBLE } }, { id: { in: extraIds } }] };
   const [shopRow, rows] = await Promise.all([
     db.shop.findUniqueOrThrow({ where: { id: shop } }),
@@ -147,22 +158,24 @@ const listCustomerQuotes = async (
     });
     // M12.4: with optional or alternative lines, Accept opens the quote page, where the buyer chooses.
     const hasChoices = !!quote.currentVersion?.lines.length;
-    const requested = PREPARING.includes(quote.status);
+    const withStaff = PREPARING.includes(quote.status);
+    const status = withStaff ? (preparing?.get(quote.id) ?? "REQUESTED") : quote.status; // internal states (approval) stay with staff
     // It expired as an unsent revision: the buyer knows the version sent before it, whose link is replaced.
     const sentBefore = quote.versions.find((version) => version.id !== quote.currentVersionId);
-    const total = requested ? null : (sentBefore ?? quote.currentVersion)?.total; // staff are still pricing a request
+    const total = withStaff ? null : (sentBefore ?? quote.currentVersion)?.total; // staff are still working on the price
     return {
       id: quote.id,
       label: `${shopRow.quotePrefix}${quote.number}`,
-      status: requested ? "REQUESTED" : quote.status, // internal states (approval) stay with staff
+      status,
       total: total?.toString() ?? "0",
       currencyCode: quote.currencyCode,
       expiresAt: quote.expiresAt?.toISOString() ?? null,
       timeZone: shopRow.timezone,
       invoiceUrl: quote.status === "SENT" && quote.invoiceUrl ? (hasChoices && linkAlive ? link : quote.invoiceUrl) : null,
       poNumber: quote.poNumber,
-      paymentTerms: quote.paymentTermsName && !sentBefore ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
-      pdfUrl: linkAlive && !requested && !sentBefore ? `${link}/pdf` : null, // no PDF before staff send the prices
+      // Not the terms of a version that wasn't sent.
+      paymentTerms: quote.paymentTermsName && !sentBefore && status !== "UPDATING" ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null,
+      pdfUrl: linkAlive && !withStaff && !sentBefore ? `${link}/pdf` : null, // no PDF before staff send the prices
       shopName: shopRow.name ?? shop,
       messages: quote.messages
         .map((message) => ({ fromBuyer: message.author === "BUYER", body: message.body, at: message.createdAt.toISOString() })),

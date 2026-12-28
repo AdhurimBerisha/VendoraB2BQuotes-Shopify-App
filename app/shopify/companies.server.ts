@@ -43,6 +43,8 @@ const searchCompanies = async (admin: AdminApiContext, query?: string, after?: s
 };
 
 const getContact = async (admin: AdminApiContext, id: string) => {
+  // "redacted" after customers/redact: Shopify answers a malformed id with an error, not null.
+  if (!id.startsWith("gid://")) return null;
   const response = await call(() =>
     admin.graphql(
       `#graphql

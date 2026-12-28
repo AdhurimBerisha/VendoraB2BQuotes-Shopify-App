@@ -805,6 +805,7 @@
     "title": "Quote {{number}} – version {{version}}",
     "pageTitle": "Quote",
     "skip": "Skip to quote",
+    "updating": "This quote is being updated. You'll get an email when the new version is ready.",
     "superseded": "This quote was updated. Check your email for the latest version.",
     "priceBreaks": "Price breaks: {{breaks}}",
     "validUntil": "Valid until {{date}}",

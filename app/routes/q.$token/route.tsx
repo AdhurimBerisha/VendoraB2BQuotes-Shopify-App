@@ -31,10 +31,10 @@ const MESSAGE_STATUSES = ["sent", "requested", "limited", "closed"] as const;
 // Public quote page behind a signed link (M3.2). Outside the Shopify admin: plain HTML, no Polaris.
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const token = params.token ?? "";
-  const { quote, version, shop, superseded } = await findPublicQuote(request, token);
+  const { quote, version, shop, superseded, updating } = await findPublicQuote(request, token);
   const label = `${shop.quotePrefix}${quote.number}`;
   if (superseded) {
-    return data({ superseded, label, version: version.versionNumber, quote: null }, { headers: PUBLIC_HEADERS });
+    return data({ superseded, updating, label, version: version.versionNumber, quote: null }, { headers: PUBLIC_HEADERS });
   }
 
   await recordView(quote, version.versionNumber, "page");
@@ -45,6 +45,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   return data(
     {
       superseded,
+      updating,
       label,
       version: version.versionNumber,
       quote: {
@@ -155,7 +156,7 @@ export const meta: MetaFunction<typeof loader> = ({ data: page }) => {
 };
 
 export default function PublicQuote() {
-  const { superseded, label, version, quote } = useLoaderData<typeof loader>();
+  const { superseded, updating, label, version, quote } = useLoaderData<typeof loader>();
   const { t } = createI18n(LOCALE);
   type Line = NonNullable<typeof quote>["lines"][number];
 
@@ -205,7 +206,7 @@ export default function PublicQuote() {
       <main id="main" className={styles.main}>
         <h1>{t("publicQuote.title", { number: label, version })}</h1>
         {superseded || !quote ? (
-          <p role="status">{t("publicQuote.superseded")}</p>
+          <p role="status">{t(updating ? "publicQuote.updating" : "publicQuote.superseded")}</p>
         ) : (
           <>
             {quote.expiresAt && <p>{t("publicQuote.validUntil", { date: quote.expiresAt })}</p>}

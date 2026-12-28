@@ -273,3 +273,26 @@ test("a buyer's own request shows under Open as REQUESTED until sent; staff draf
   expect(quotes.every((quote) => quote.status === "REQUESTED" && quote.pdfUrl === null && quote.total === "0")).toBe(true);
   expect((await listCustomerQuotes(SHOP, [company], { view: "past" })).quotes).toEqual([]);
 });
+
+test("a sent quote staff are revising shows under Open as UPDATING, without the new price or terms", async () => {
+  const company = "gid://shopify/Company/813";
+  const revising = [];
+  for (const status of ["DRAFT", "PENDING_APPROVAL", "APPROVED"]) {
+    const quote = await testQuote(SHOP, { overrides: { status, companyId: company, paymentTermsName: "Net 60", invoiceUrl: "https://shop.test/invoice" } });
+    await recordSent(SHOP, quote.id, quote.currentVersionId);
+    const next = await db.quoteVersion.create({ data: { quoteId: quote.id, versionNumber: 2, total: 55 } });
+    await db.quote.update({ where: { id: quote.id }, data: { currentVersionId: next.id } });
+    revising.push(quote.id);
+  }
+  // Asked for by the buyer, then sent, then revised: they know the quote, so not "Requested" again.
+  await db.auditEvent.create({
+    data: { shop: SHOP, quoteId: revising[0], actorType: "CUSTOMER", action: "quote.created", data: { source: "storefront" } },
+  });
+
+  const { quotes } = await listCustomerQuotes(SHOP, [company], { view: "open" });
+  expect(quotes.map((quote) => quote.id).sort()).toEqual([...revising].sort());
+  for (const quote of quotes) {
+    expect(quote).toMatchObject({ status: "UPDATING", total: "0", paymentTerms: null, pdfUrl: null, invoiceUrl: null });
+  }
+  expect((await listCustomerQuotes(SHOP, [company], { view: "past" })).quotes).toEqual([]);
+});

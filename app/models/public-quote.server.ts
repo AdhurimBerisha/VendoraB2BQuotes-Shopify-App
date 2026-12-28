@@ -16,7 +16,7 @@ import { audit } from "./audit.server";
 import { addMessage, buyerMayWrite, cleanText, postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
 import { buyerSelection, storedPriced, totals } from "./pricing";
-import { lineName } from "./quote";
+import { PREPARING, lineName } from "./quote";
 import { savePoNumber } from "./quote.server";
 import { queueSync, runSync } from "./sync.server";
 import { diffVersions } from "./version.server";
@@ -66,7 +66,9 @@ const findPublicQuote = async (request: Request, token: string) => {
   }
   // A newer version exists: the old link shows no data.
   const superseded = quote.currentVersionId !== version.id;
-  return { quote, version, shop, superseded };
+  // … and staff haven't sent it yet.
+  const updating = superseded && PREPARING.includes(quote.status);
+  return { quote, version, shop, superseded, updating };
 };
 
 type ViewSource = "page" | "pdf" | "account";
