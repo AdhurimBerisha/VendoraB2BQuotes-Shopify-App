@@ -39,9 +39,10 @@ const ATTENTION_ACTIONS = {
   PRODUCT_DELETED: ["editQuote"],
   PRODUCT_NOT_ACTIVE: ["editQuote"],
   PRICE_MISMATCH: ["dismiss"],
-  CHANGES_REQUESTED: ["revise"],
+  // Dismiss: answered with a message instead of a new version. An open item holds back the expiry reminder (M13.1).
+  CHANGES_REQUESTED: ["revise", "dismiss"],
   // "Revise with these quantities" is a button of its own: reps may use it too (reviseWithQuantities).
-  QUANTITIES_REQUESTED: ["revise"],
+  QUANTITIES_REQUESTED: ["revise", "dismiss"],
   INVOICE_FAILED: ["retrySend"],
   ORDER_ON_CLOSED_QUOTE: ["dismiss"],
   OUT_OF_STOCK: ["dismiss", "revise"],

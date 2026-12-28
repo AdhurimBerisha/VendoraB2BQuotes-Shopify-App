@@ -426,12 +426,12 @@ export default function Help() {
                   <tr>
                     <td>The buyer asked for changes</td>
                     <td>The buyer sent a change request from their account.</td>
-                    <td><Ui>Start a new version</Ui></td>
+                    <td><Ui>Start a new version</Ui>, or answer with a message, then <Ui>Dismiss</Ui>.</td>
                   </tr>
                   <tr>
                     <td>The buyer asked for other quantities</td>
                     <td>The buyer sent the quantities they want from the quote link.</td>
-                    <td><Ui>Revise with these quantities</Ui></td>
+                    <td><Ui>Revise with these quantities</Ui>, or answer with a message, then <Ui>Dismiss</Ui>.</td>
                   </tr>
                 </tbody>
               </table>
