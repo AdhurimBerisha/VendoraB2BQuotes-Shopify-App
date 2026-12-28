@@ -469,8 +469,14 @@ test("v1 link after v2 exists: superseded, no lines or total", async () => {
 
   const result = await get(tokenFor(SHOP_A, quote.id, 1));
 
-  expect(result.data).toEqual({ superseded: true, label: expect.any(String), version: 1, quote: null });
+  expect(result.data).toEqual({ superseded: true, updating: false, label: expect.any(String), version: 1, quote: null });
   expect(await views(SHOP_A, quote.id)).toBe(0);
+
+  // v2 isn't sent yet: "being updated", still nothing of v2.
+  for (const status of ["DRAFT", "PENDING_APPROVAL", "APPROVED"]) {
+    await db.quote.update({ where: { id: quote.id }, data: { status } });
+    expect((await get(tokenFor(SHOP_A, quote.id, 1))).data).toMatchObject({ superseded: true, updating: true, quote: null });
+  }
 });
 
 test("tampered and unknown-version tokens → 404", async () => {

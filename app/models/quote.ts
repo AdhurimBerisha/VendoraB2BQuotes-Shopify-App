@@ -13,6 +13,9 @@ const QUOTE_STATUSES = [
 ] as const;
 type QuoteStatus = (typeof QUOTE_STATUSES)[number];
 
+// With staff: a new quote, or a sent one while its next version is being made.
+const PREPARING: readonly string[] = ["DRAFT", "PENDING_APPROVAL", "APPROVED"] satisfies QuoteStatus[];
+
 // M12.1: why the buyer declined (Quote.declineReason). The customer extension has the same codes.
 const DECLINE_REASONS = ["PRICE", "LEAD_TIME", "WENT_ELSEWHERE", "NO_LONGER_NEEDED", "OTHER"] as const;
 type DeclineReason = (typeof DECLINE_REASONS)[number];
@@ -61,5 +64,5 @@ const changeText = (change: LineDiff, t: Translate, optionKey: "quote.lines.alte
     changes: changedFields(change, t, optionKey),
   });
 
-export { DECLINE_REASONS, QUOTE_STATUSES, changeText, lineName };
+export { DECLINE_REASONS, PREPARING, QUOTE_STATUSES, changeText, lineName };
 export type { DeclineReason, QuoteStatus };

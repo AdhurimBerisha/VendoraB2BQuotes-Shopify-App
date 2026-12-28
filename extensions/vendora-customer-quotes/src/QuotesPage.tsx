@@ -24,7 +24,8 @@ const backendFor = (token: string) => {
 type CustomerQuote = {
   id: string;
   label: string;
-  status: "REQUESTED" | "SENT" | "ORDERED" | "DECLINED" | "EXPIRED"; // REQUESTED: the buyer asked, staff are preparing it
+  // REQUESTED: the buyer asked, staff are preparing it. UPDATING: sent before, staff are making a new version.
+  status: "REQUESTED" | "UPDATING" | "SENT" | "ORDERED" | "DECLINED" | "EXPIRED";
   total: string;
   currencyCode: string;
   expiresAt: string | null;
@@ -240,7 +241,8 @@ const QuoteCard = (props: {
   const { quote } = props;
   const sent = quote.status === "SENT";
   const past = PAST.includes(quote.status);
-  const requested = quote.status === "REQUESTED";
+  const updating = quote.status === "UPDATING";
+  const preparing = quote.status === "REQUESTED" || updating;
   const [poDirty, setPoDirty] = useState(false);
   return (
     <s-section heading={quote.label}>
@@ -248,14 +250,14 @@ const QuoteCard = (props: {
         <s-stack direction="inline" gap="base" alignItems="center">
           <s-badge tone={sent ? "auto" : "neutral"}>{t(`status.${quote.status}`)}</s-badge>
           {/* Code too, like Shopify's own Orders list ("$862.00 CAD"): "$" alone is ambiguous. */}
-          {!requested && (
+          {!preparing && (
             <s-text type="strong">
               {formatCurrency(Number(quote.total), { currency: quote.currencyCode })} {quote.currencyCode}
             </s-text>
           )}
           {/* The price isn't final until staff send it. */}
-          {requested && <s-text>{t("preparing")}</s-text>}
-          {!requested && quote.expiresAt && (
+          {preparing && <s-text>{t(updating ? "updating" : "preparing")}</s-text>}
+          {!preparing && quote.expiresAt && (
             <s-text>{t("validUntil", { date: formatDate(new Date(quote.expiresAt), { timeZone: quote.timeZone }) })}</s-text>
           )}
         </s-stack>
