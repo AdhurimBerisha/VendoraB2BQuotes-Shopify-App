@@ -10,7 +10,8 @@ import { getActor } from "../models/actor.server";
 import { attentionItems } from "../models/attention";
 import { can, requirePermission } from "../models/permissions";
 import { quoteLabel } from "../models/quote.server";
-import { getShop } from "../models/shop.server";
+import { getShop, orB2bLost } from "../models/shop.server";
+import { companyNames } from "../shopify/companies.server";
 
 const EXPIRING_DAYS = 3;
 
@@ -35,14 +36,14 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         ...where,
         OR: [{ syncStatus: { in: ["FAILED", "NEEDS_ATTENTION"] } }, { attention: { not: Prisma.DbNull } }],
       },
-      select: { id: true, number: true, attention: true },
+      select: { id: true, number: true, companyId: true, attention: true },
       orderBy: { updatedAt: "desc" },
       take: 20,
     }),
     can(actor, "quote.approve")
       ? db.quote.findMany({
           where: { ...where, status: "PENDING_APPROVAL" },
-          select: { id: true, number: true, status: true },
+          select: { id: true, number: true, companyId: true, status: true },
           orderBy: { updatedAt: "asc" },
           take: 10,
         })
@@ -53,7 +54,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         status: { in: ["APPROVED", "SENT"] },
         expiresAt: { lte: new Date(Date.now() + EXPIRING_DAYS * 86_400_000) },
       },
-      select: { id: true, number: true, status: true, expiresAt: true },
+      select: { id: true, number: true, companyId: true, status: true, expiresAt: true },
       orderBy: { expiresAt: "asc" },
       take: 10,
     }),
@@ -61,6 +62,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     db.auditEvent.count({ where: { ...where, action: "quote.ordered", createdAt: { gte: monthStart } } }),
     db.auditEvent.count({ where: { ...where, action: "quote.sent", createdAt: { gte: monthStart } } }),
   ]);
+  const names = await orB2bLost(actor.shop, new Map<string, string>(), () =>
+    companyNames(actor.admin, actor.shop, [...new Set([...attention, ...pending, ...expiring].map((quote) => quote.companyId))]),
+  );
+  const labelOf = (quote: { number: number; companyId: string }) =>
+    [quoteLabel(prefix, quote.number), names.get(quote.companyId)].filter(Boolean).join(" · ");
   const count = (status: string) => byStatus.find((row) => row.status === status)?._count ?? 0;
 
   return {
@@ -73,13 +79,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     },
     attention: attention.map((quote) => ({
       id: quote.id,
-      label: quoteLabel(prefix, quote.number),
+      label: labelOf(quote),
       items: attentionItems(quote.attention).map((item) => ({ code: item.code, message: item.message ?? "" })),
     })),
-    pending: pending.map((quote) => ({ id: quote.id, label: quoteLabel(prefix, quote.number), status: quote.status })),
+    pending: pending.map((quote) => ({ id: quote.id, label: labelOf(quote), status: quote.status })),
     expiring: expiring.map((quote) => ({
       id: quote.id,
-      label: quoteLabel(prefix, quote.number),
+      label: labelOf(quote),
       status: quote.status,
       expires: quote.expiresAt ? formatDate(quote.expiresAt, actor.locale, timezone) : "",
     })),

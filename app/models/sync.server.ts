@@ -392,10 +392,11 @@ const runSendInvoice = async (admin: AdminApiContext, job: SendInvoiceJob) => {
   if (!to) return failed("The contact has no email address");
 
   const shop = await db.shop.findUniqueOrThrow({ where: { id: job.shop } });
+  const version = quote.currentVersion?.versionNumber ?? 1;
   const link = quoteLink(process.env.SHOPIFY_APP_URL ?? "", {
     shop: job.shop,
     quoteId: quote.id,
-    version: quote.currentVersion?.versionNumber ?? 1,
+    version,
   });
   // ponytail: English only until a second language exists; then use the contact's customer locale.
   const { t } = createI18n("en");
@@ -403,7 +404,7 @@ const runSendInvoice = async (admin: AdminApiContext, job: SendInvoiceJob) => {
   try {
     invoiceUrl = await drafts.sendInvoice(admin, draftOrderId, {
       to,
-      subject: `Quote ${shop.quotePrefix}${quote.number}`,
+      subject: `Quote ${shop.quotePrefix}${quote.number}${version > 1 ? ` – version ${version}` : ""}`,
       customMessage: `${job.message}
 
 ${t("email.viewQuote")}: ${link}`.trim(),

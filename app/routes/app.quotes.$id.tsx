@@ -404,9 +404,11 @@ export default function QuoteDetail() {
   const [detailsDirty, setDetailsDirty] = useState(false);
   const [unsavedResult, setUnsavedResult] = useState<{ ok: false; error: { key: string; params: Record<string, string> } } | null>(null);
   const unsaved = linesDirty || detailsDirty;
+  useEffect(() => {
+    if (!unsaved) setUnsavedResult(null); // saved: the next edit starts without the old warning
+  }, [unsaved]);
   const submitSaved = (intent: string, fields: Record<string, string> = {}) => {
     if (unsaved) return setUnsavedResult({ ok: false, error: { key: "quote.errors.unsavedChanges", params: {} } });
-    setUnsavedResult(null);
     submit(intent, fields);
   };
   const syncing = quote.syncStatus === "QUEUED" || quote.syncStatus === "SYNCING";
@@ -494,8 +496,11 @@ export default function QuoteDetail() {
           )}
         </s-stack>
         {quote.status === "DRAFT" && perms.submit && <s-paragraph>{t("quote.nextStep.DRAFT")}</s-paragraph>}
-        {quote.status === "PENDING_APPROVAL" && <s-paragraph>{t("quote.nextStep.PENDING_APPROVAL")}</s-paragraph>}
-        <ErrorBanner result={unsaved ? unsavedResult : null} />
+        {quote.status === "PENDING_APPROVAL" && (
+          <s-paragraph>{t(data.approval?.decide === "ok" ? "quote.nextStep.yourApproval" : "quote.nextStep.PENDING_APPROVAL")}</s-paragraph>
+        )}
+        {quote.status === "SENT" && quote.attention.length === 0 && <s-paragraph>{t("quote.nextStep.SENT")}</s-paragraph>}
+        <ErrorBanner result={unsavedResult} />
         <ErrorBanner result={fetcher.data} />
         {pdfState === "failed" && <s-banner tone="critical">{t("quote.pdfFailed")}</s-banner>}
         <ProblemsBanner
@@ -515,7 +520,6 @@ export default function QuoteDetail() {
         />
       )}
       <CustomerSection customer={data.customer} />
-      <DetailsSection data={data} onDirty={setDetailsDirty} />
       {version && (
         <LinesSection
           key={`${quote.id}-${version.number}`}
@@ -532,9 +536,10 @@ export default function QuoteDetail() {
       {quote.status === "PENDING_APPROVAL" && data.approval && data.approval.decide !== "forbidden" && (
         <ApprovalSection approval={data.approval} onDecide={submit} busy={fetcher.state !== "idle"} />
       )}
+      <DetailsSection data={data} onDirty={setDetailsDirty} />
+      {(data.messages.length > 0 || perms.message) && <MessagesSection messages={data.messages} canWrite={perms.message} />}
       <ShopifySection data={data} onRetry={() => submit("retrySync")} busy={fetcher.state !== "idle"} />
       <VersionsSection versions={data.versions} onPdf={downloadPdf} />
-      {(data.messages.length > 0 || perms.message) && <MessagesSection messages={data.messages} canWrite={perms.message} />}
       <HistorySection history={data.history} />
 
       <s-modal id="cancel-modal" heading={t("quote.cancelModal.heading")}>
@@ -1016,7 +1021,9 @@ function LinesSection({
             )}
           </s-banner>
         )}
-        {version.locked && !["ORDERED", "CANCELLED"].includes(status) && <s-text color="subdued">{t("quote.lines.locked")}</s-text>}
+        {version.locked && !["ORDERED", "CANCELLED"].includes(status) && (
+          <s-text color="subdued">{t(status === "PENDING_APPROVAL" ? "quote.lines.lockedPending" : "quote.lines.locked")}</s-text>
+        )}
         {lines.length === 0 ? (
           <s-paragraph>{t("quote.lines.empty")}</s-paragraph>
         ) : (
@@ -1374,6 +1381,10 @@ function ApprovalSection({
 function SendSection({ onSend, busy, syncing }: { onSend: (message: string) => void; busy: boolean; syncing: boolean }) {
   const { t } = useTranslation();
   const [message, setMessage] = useState("");
+  // Approve is further down the page: show this next step, at the top, when it appears.
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
   return (
     <s-section heading={t("quote.send.title")}>
       <s-stack direction="block" gap="base">

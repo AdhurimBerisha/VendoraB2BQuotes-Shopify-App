@@ -269,7 +269,7 @@ const requestQuantities = async (
     });
     if (count !== 1) return false;
     // The note is only in the thread, where customer redaction finds it.
-    await raise(tx, quote.shop, quote.id, { code: "QUANTITIES_REQUESTED", message: listed.join(", "), data });
+    await raise(tx, quote.shop, quote.id, { code: "QUANTITIES_REQUESTED", message: listed.join(", "), data }, { except: quote.assignedToUserId });
     await addMessage(tx, actor, quote.id, message, false);
     await audit(tx, actor, quote.id, "quote.quantities_requested", {
       version: version.versionNumber,
