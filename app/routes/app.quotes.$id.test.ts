@@ -68,3 +68,21 @@ test("valid lines are saved with prices from Shopify", async () => {
   expect(line.discountPct?.toString()).toBe("10");
   expect([freight.variantId, freight.titleSnapshot, freight.catalogPrice.toString()]).toEqual([null, "Freight", "45.5"]);
 });
+
+test("saving the details changes only the fields that were sent", async () => {
+  const quote = await testQuote(SHOP, { overrides: { poNumber: "PO-1" } });
+  const read = () => db.quote.findUniqueOrThrow({ where: { id: quote.id } });
+
+  expect(await post(quote.id, { intent: "saveDetails", expiresOn: "2099-06-01" })).toMatchObject({ ok: true });
+  const dated = await read();
+  expect(dated.poNumber).toBe("PO-1");
+  expect(dated.expiresAt?.getUTCFullYear()).toBe(2099);
+
+  expect(await post(quote.id, { intent: "saveDetails", poNumber: "" })).toMatchObject({ ok: true });
+  expect(await read()).toMatchObject({ poNumber: null, expiresAt: dated.expiresAt });
+
+  // Payment terms are refused first: nothing after them is saved.
+  const refused = await post(quote.id, { intent: "saveDetails", templateId: "none", depositPct: "30", poNumber: "PO-2" });
+  expect(refused).toMatchObject({ ok: false, error: { key: "quote.errors.depositNeedsTerms" } });
+  expect((await read()).poNumber).toBeNull();
+});

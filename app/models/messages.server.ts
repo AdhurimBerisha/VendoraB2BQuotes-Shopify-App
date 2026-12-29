@@ -39,6 +39,17 @@ const buyerMayWrite = (shop: string, quoteId: string, sender: string) =>
 const listMessages = (shop: string, quoteId: string) =>
   db.quoteMessage.findMany({ where: { shop, quoteId }, orderBy: { createdAt: "asc" } });
 
+// The buyer's last words that staff haven't answered in writing, or null. A request with only quantities
+// (requestQuantities) has no question: a new version answers it.
+const unansweredMessage = (messages: { author: string; body: string }[]): string | null => {
+  const last = messages.at(-1);
+  if (last?.author !== "BUYER") return null;
+  const { t } = createI18n("en"); // ponytail: English only, like the request text itself
+  if (!last.body.startsWith(t("publicQuote.quantities.message"))) return last.body;
+  const note = last.body.indexOf("\n\n"); // the note comes after an empty line
+  return note === -1 ? null : last.body.slice(note + 2);
+};
+
 // Also used by "Request changes" (customerAction) and requestQuantities, inside their transactions; those have
 // their own audit entries.
 const addMessage = async (tx: Tx, actor: StaffActor | CustomerActor, quoteId: string, body: string, audited = true) => {
@@ -130,4 +141,4 @@ const postBuyerMessage = async (
   logger.info({ shop: actor.shop, quoteId: quote.id }, "buyer message posted");
 };
 
-export { addMessage, buyerEmail, buyerMayWrite, cleanText, listMessages, postBuyerMessage, postStaffMessage };
+export { addMessage, buyerEmail, buyerMayWrite, cleanText, listMessages, postBuyerMessage, postStaffMessage, unansweredMessage };

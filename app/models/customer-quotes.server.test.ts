@@ -173,6 +173,22 @@ test("request changes: stays SENT, needs attention, rep emailed", async () => {
   expect(jobs("send-email")).toContainEqual(expect.objectContaining({ type: "changesRequested", to: "rep@shop.test" }));
 });
 
+test("request changes: a rep who is a manager gets one email, other managers hear it needs attention", async () => {
+  const quote = await sentQuote();
+  await db.staffMember.updateMany({ where: { shop: SHOP, shopifyUserId: REP }, data: { role: "MANAGER" } });
+  const other = await db.staffMember.create({
+    data: { shop: SHOP, shopifyUserId: 990n, displayName: "Boss", role: "MANAGER", email: "boss@shop.test" },
+  });
+  try {
+    await customerAction(actor, [COMPANY_A], quote.id, "changes", "10 more units please");
+    const sent = jobs("send-email").map((job) => `${(job as { type: string }).type} ${(job as { to: string }).to}`);
+    expect(sent.sort()).toEqual(["changesRequested rep@shop.test", "needsAttention boss@shop.test"]);
+  } finally {
+    await db.staffMember.delete({ where: { id: other.id } });
+    await db.staffMember.updateMany({ where: { shop: SHOP, shopifyUserId: REP }, data: { role: "REP" } });
+  }
+});
+
 test("declining after asking for changes clears the change request; other attention stays", async () => {
   const quote = await sentQuote();
   await db.quote.update({

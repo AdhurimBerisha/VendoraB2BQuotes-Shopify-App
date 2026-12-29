@@ -3,15 +3,16 @@ import db from "../db.server";
 import { ConflictError, NotFoundError, UserError } from "../lib/errors";
 import { isLinkOpen, quoteLink } from "../lib/signed-token.server";
 import { getBoss } from "../jobs/queue.server";
+import { clientIp } from "../lib/rate-limit.server";
 import { companyIdsForCustomer } from "../shopify/companies.server";
 import { authenticate, unauthenticated } from "../shopify.server";
 import type { CustomerActor } from "./actor";
 import type { DeclineReason } from "./quote";
 import { raise } from "./attention.server";
 import { audit } from "./audit.server";
-import { addMessage, postBuyerMessage } from "./messages.server";
+import { addMessage, buyerMayWrite, cleanText, postBuyerMessage } from "./messages.server";
 import { notify } from "./notify.server";
-import { recordView } from "./public-quote.server";
+import { findPublicQuote, recordView } from "./public-quote.server";
 import { PREPARING } from "./quote";
 import { queueDraftDelete, savePoNumber, transition } from "./quote.server";
 
@@ -216,7 +217,7 @@ const customerAction = async (
         data: { lockVersion: { increment: 1 } },
       });
       if (count !== 1) throw new ConflictError("quote.errors.invalidTransition", { action });
-      await raise(tx, shop, quote.id, { code: "CHANGES_REQUESTED", message: text });
+      await raise(tx, shop, quote.id, { code: "CHANGES_REQUESTED", message: text }, { except: quote.assignedToUserId });
       await addMessage(tx, actor, quote.id, text, false); // M12.5: the first message of the thread
       await audit(tx, actor, quote.id, "quote.changes_requested", { message: text });
     }
@@ -229,6 +230,29 @@ const customerAction = async (
     );
   });
   logger.info({ shop, quoteId: quote.id, action, reason }, "customer quote action");
+};
+
+// Decline or request changes from the public quote page. Whoever holds the link acts for the quote's contact
+// (they can already accept it there). Returns what happened, for the reload; "closed" = not waiting for the buyer.
+const linkAction = async (
+  request: Request,
+  token: string,
+  action: CustomerAction,
+  message: string,
+  reason: DeclineReason | null = null,
+): Promise<"declined" | "requested" | "limited" | "closed"> => {
+  const { quote, superseded } = await findPublicQuote(request, token);
+  if (superseded || quote.status !== "SENT") return "closed";
+  const text = cleanText(message);
+  if (action === "changes" && !buyerMayWrite(quote.shop, quote.id, clientIp(request))) return "limited";
+  const actor: CustomerActor = { type: "CUSTOMER", shop: quote.shop, customerId: quote.contactCustomerId ?? "unknown" };
+  try {
+    await customerAction(actor, [quote.companyId], quote.id, action, text, reason);
+  } catch (error) {
+    if (error instanceof ConflictError) return "closed"; // revised, cancelled or paid since the check above
+    throw error;
+  }
+  return action === "decline" ? "declined" : "requested";
 };
 
 // M12.5: a message from the customer account page.
@@ -246,5 +270,5 @@ const customerSetPoNumber = async (actor: CustomerActor, companyIds: string[], q
   await savePoNumber(async () => (await unauthenticated.admin(actor.shop)).admin, actor, quote, poNumber);
 };
 
-export { authenticateCustomer, customerAction, customerMessage, customerSetPoNumber, listCustomerQuotes, shopFromDest };
+export { authenticateCustomer, customerAction, customerMessage, customerSetPoNumber, linkAction, listCustomerQuotes, shopFromDest };
 export type { CustomerAction, CustomerQuote, CustomerView };

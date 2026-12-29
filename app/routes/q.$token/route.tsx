@@ -3,11 +3,12 @@ import { type FormEvent, useState } from "react";
 import { data, isRouteErrorResponse, redirect, useLoaderData, useRouteError } from "react-router";
 import { ZodError, z } from "zod";
 import { UserError } from "../../lib/errors";
-import { localDateString } from "../../lib/dates";
+import { formatDate } from "../../lib/dates";
 import { createI18n } from "../../lib/i18n";
 import { parseForm, quantity } from "../../lib/validation";
 import { D, formatMoney } from "../../lib/money";
 import { breaksLabel, chosenTotal, quotedUnitPrice } from "../../models/pricing";
+import { linkAction } from "../../models/customer-quotes.server";
 import { listMessages } from "../../models/messages.server";
 import {
   PUBLIC_HEADERS,
@@ -18,7 +19,7 @@ import {
   recordView,
   requestQuantities,
 } from "../../models/public-quote.server";
-import { changeText, lineName } from "../../models/quote";
+import { DECLINE_REASONS, changeText, lineName } from "../../models/quote";
 import styles from "./styles.module.css";
 
 // ponytail: English only until a second language exists; then the contact's locale.
@@ -33,8 +34,9 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const token = params.token ?? "";
   const { quote, version, shop, superseded, notice } = await findPublicQuote(request, token);
   const label = `${shop.quotePrefix}${quote.number}`;
+  const seller = shop.name ?? shop.id;
   if (superseded) {
-    return data({ superseded, notice, label, version: version.versionNumber, quote: null }, { headers: PUBLIC_HEADERS });
+    return data({ superseded, notice, label, seller, version: version.versionNumber, quote: null }, { headers: PUBLIC_HEADERS });
   }
 
   await recordView(quote, version.versionNumber, "page");
@@ -47,9 +49,11 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       superseded,
       notice,
       label,
+      seller,
       version: version.versionNumber,
       quote: {
-        expiresAt: quote.expiresAt ? localDateString(quote.expiresAt, shop.timezone) : null,
+        // Only while it can still be accepted: "valid until" on a closed quote contradicts the notice.
+        expiresAt: quote.status === "SENT" && quote.expiresAt ? formatDate(quote.expiresAt, LOCALE, shop.timezone) : null,
         lines: version.lines.map((line) => ({
           id: line.id,
           choice: line.choice, // M12.4: null = required, OPTIONAL or a group letter
@@ -76,11 +80,10 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         poNumber: quote.poNumber ?? "",
         paymentTerms: quote.paymentTermsName ? { name: quote.paymentTermsName, depositPct: quote.depositPct } : null, // M10.4
         // M12.5: the thread; the buyer sees "You" or the shop's name, never a rep's.
-        shopName: shop.name ?? shop.id,
         messages: messages.map((message) => ({
           id: message.id,
           fromBuyer: message.author === "BUYER",
-          at: localDateString(message.createdAt, shop.timezone),
+          at: formatDate(message.createdAt, LOCALE, shop.timezone),
           body: message.body,
         })),
         canMessage: quote.status === "SENT",
@@ -95,6 +98,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 const messageSchema = z.object({ intent: z.literal("message"), body: z.string() });
 // M13.3, without its intent: a note and one field per line, named by the line's id.
 const quantitiesSchema = z.object({ note: z.string().default("") }).catchall(quantity);
+const declineSchema = z.object({ intent: z.literal("decline"), reason: z.enum(DECLINE_REASONS), message: z.string().default("") });
 // M12.4: ticked optional lines and one pick per alternative group ("group-A" … "group-E"), all as line ids.
 const acceptSchema = z
   .object({
@@ -116,9 +120,18 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
     if (form.get("intent") === "quantities") {
       form.delete("intent");
       const { note, ...fields } = parseForm(form, quantitiesSchema);
-      const status = await requestQuantities(request, token, new Map(Object.entries(fields)), note);
+      let status: Awaited<ReturnType<typeof requestQuantities | typeof linkAction>> = await requestQuantities(request, token, new Map(Object.entries(fields)), note);
+      // Same quantities but a note: a change request in words, as on the customer account page.
+      if (status === "unchanged" && note.trim()) {
+        status = await linkAction(request, token, "changes", note);
+      }
       const anchor = status === "unchanged" ? "quantities" : "messages";
       return redirect(`/q/${token}?message=${status}#${anchor}`, { headers: PUBLIC_HEADERS });
+    }
+    if (form.get("intent") === "decline") {
+      const { reason, message } = parseForm(form, declineSchema);
+      await linkAction(request, token, "decline", message, reason);
+      return redirect(`/q/${token}`, { headers: PUBLIC_HEADERS }); // the page says what became of the quote
     }
     const { poNumber, optional, ...rest } = parseForm(form, acceptSchema);
     const groups = Object.entries(rest).flatMap(([key, id]) => (key.startsWith("group-") ? [String(id)] : []));
@@ -156,7 +169,7 @@ export const meta: MetaFunction<typeof loader> = ({ data: page }) => {
 };
 
 export default function PublicQuote() {
-  const { superseded, notice, label, version, quote } = useLoaderData<typeof loader>();
+  const { superseded, notice, label, seller, version, quote } = useLoaderData<typeof loader>();
   const { t } = createI18n(LOCALE);
   type Line = NonNullable<typeof quote>["lines"][number];
 
@@ -177,11 +190,13 @@ export default function PublicQuote() {
       }
       return next;
     });
-  // M13.3: checked here too, so a buyer who only wrote a note doesn't lose it to a reload.
+  const [declineReason, setDeclineReason] = useState("");
+  // M13.3: checked here too, so an empty request doesn't reload the page.
   const [unchanged, setUnchanged] = useState(quote?.quantitiesUnchanged ?? false);
   const checkQuantities = (event: FormEvent<HTMLFormElement>) => {
     const fields = [...event.currentTarget.querySelectorAll<HTMLInputElement>("input[type=number]")];
     if (fields.some((field) => Number(field.value) !== Number(field.defaultValue))) return;
+    if (event.currentTarget.querySelector("textarea")?.value.trim()) return;
     event.preventDefault();
     setUnchanged(true);
   };
@@ -204,8 +219,9 @@ export default function PublicQuote() {
         {t("publicQuote.skip")}
       </a>
       <main id="main" className={styles.main}>
+        <p className={styles.seller}>{seller}</p>
         <h1>{t("publicQuote.title", { number: label, version })}</h1>
-        {notice && <p role="status">{t(`publicQuote.${notice}`)}</p>}
+        {notice && <p role="status">{t(`publicQuote.${notice}`, { shop: seller })}</p>}
         {!superseded && quote && (
           <>
             {quote.expiresAt && <p>{t("publicQuote.validUntil", { date: quote.expiresAt })}</p>}
@@ -317,15 +333,16 @@ export default function PublicQuote() {
                 <button className={styles.primary} type="submit">
                   {t("publicQuote.accept")}
                 </button>
+                <p className={styles.acceptHelp}>{t("publicQuote.acceptHelp", { shop: seller })}</p>
               </form>
             )}
-            {/* M13.3: a form of its own: with inputs in the table, a buyer could type 20, accept and pay for 10. */}
+            {/* M13.3, changes in words too: a form of its own: with inputs in the table, a buyer could type 20, accept and pay for 10. */}
             {quote.canMessage && (
               <details id="quantities" className={styles.box} open={quote.quantitiesUnchanged}>
                 <summary>
                   <h2>{t("publicQuote.quantities.title")}</h2>
                 </summary>
-                <p>{t("publicQuote.quantities.help")}</p>
+                <p>{t("publicQuote.quantities.help", { shop: seller })}</p>
                 <form method="post" className={styles.messageForm} onSubmit={checkQuantities}>
                   <input type="hidden" name="intent" value="quantities" />
                   {quote.lines.map((line) => (
@@ -341,23 +358,54 @@ export default function PublicQuote() {
                 </form>
               </details>
             )}
+            {/* Behind a click and a reason, so nobody declines by accident. Staff can still revise a declined quote. */}
+            {quote.canMessage && (
+              <details className={styles.box}>
+                <summary>
+                  <h2>{t("publicQuote.decline.title")}</h2>
+                </summary>
+                <form method="post" className={styles.messageForm}>
+                  <input type="hidden" name="intent" value="decline" />
+                  <label htmlFor="decline-reason">{t("publicQuote.decline.reason")}</label>
+                  <select
+                    id="decline-reason"
+                    name="reason"
+                    required
+                    value={declineReason}
+                    onChange={(event) => setDeclineReason(event.currentTarget.value)}
+                  >
+                    <option value="">{t("publicQuote.decline.choose")}</option>
+                    {DECLINE_REASONS.map((code) => (
+                      <option key={code} value={code}>
+                        {t(`quote.declineReasons.${code}`)}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor="decline-message">
+                    {t(declineReason === "OTHER" ? "publicQuote.decline.messageRequired" : "publicQuote.decline.message")}
+                  </label>
+                  <textarea id="decline-message" name="message" rows={3} maxLength={1000} required={declineReason === "OTHER"} />
+                  <button type="submit">{t("publicQuote.decline.send")}</button>
+                </form>
+              </details>
+            )}
             {/* M12.5: the thread; hidden on a closed quote without one. */}
             {(quote.canMessage || quote.messages.length > 0 || quote.messageStatus) && (
               <section id="messages" aria-labelledby="messages-heading" className={styles.messages}>
                 <h2 id="messages-heading">{t("publicQuote.messages.title")}</h2>
                 {quote.messageStatus && (
                   <p role={quote.messageStatus === "sent" || quote.messageStatus === "requested" ? "status" : "alert"}>
-                    {t(`publicQuote.messages.${quote.messageStatus}`)}
+                    {t(`publicQuote.messages.${quote.messageStatus}`, { shop: seller })}
                   </p>
                 )}
                 {quote.messages.length === 0 ? (
-                  <p className={styles.muted}>{t("publicQuote.messages.empty")}</p>
+                  <p className={styles.muted}>{t("publicQuote.messages.empty", { shop: seller })}</p>
                 ) : (
                   <ol className={styles.thread}>
                     {quote.messages.map((message) => (
                       <li key={message.id}>
                         <span className={styles.muted}>
-                          {message.fromBuyer ? t("publicQuote.messages.you") : quote.shopName} · {message.at}
+                          {message.fromBuyer ? t("publicQuote.messages.you") : seller} · {message.at}
                         </span>
                         <p className={styles.messageBody}>{message.body}</p>
                       </li>

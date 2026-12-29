@@ -262,10 +262,10 @@ export default function Help() {
           </Section>
 
           <Section id="sending">
-            <h2>Sending and customer acceptance</h2>
+            <h2>Sending and buyer acceptance</h2>
             <ol className={styles.steps}>
               <li>
-                On an approved quote, add an optional message under <Ui>Send to the customer</Ui> and press{" "}
+                On an approved quote, add an optional message under <Ui>Send to the buyer</Ui> and press{" "}
                 <Ui>Send</Ui>.
               </li>
               <li>
@@ -285,11 +285,12 @@ export default function Help() {
                 While a quote is sent, <Ui>Messages</Ui> on the quote page is a thread with the buyer. What you write
                 reaches them in an email from your store (Shopify&apos;s invoice email, with a link to reply); the buyer
                 answers on the quote link or the customer account page, and the rep gets an email. A buyer&apos;s{" "}
-                <Ui>Request changes</Ui> shows in the thread too.
+                <Ui>Request changes</Ui> (account page) or <Ui>Ask for changes</Ui> (quote link) shows in the thread too.
               </li>
               <li>
-                On the quote link the buyer can also use <Ui>Ask for other quantities</Ui>. The quote and its price stay
-                as they are; you see the numbers on the quote page. <Ui>Revise with these quantities</Ui> starts a new
+                On the quote link the buyer can also decline the quote, or use <Ui>Ask for changes</Ui> to change
+                quantities or write what should change. The quote and its price stay as they are; you see the request on
+                the quote page. <Ui>Revise with these quantities</Ui> starts a new
                 version with them at today&apos;s prices. Your own prices and discounts stay, also when the quantity
                 went down, so check them before you submit.
               </li>
@@ -381,8 +382,8 @@ export default function Help() {
                     <td><Ui>Retry</Ui></td>
                   </tr>
                   <tr>
-                    <td>Another draft order carries this quote&apos;s tag</td>
-                    <td>A draft order with this quote&apos;s tag exists for another company.</td>
+                    <td>Another draft order in Shopify is marked as this quote</td>
+                    <td>A draft order for another company has this quote&apos;s tag in Shopify.</td>
                     <td><Ui>Create a new draft order</Ui></td>
                   </tr>
                   <tr>
@@ -425,7 +426,7 @@ export default function Help() {
                   </tr>
                   <tr>
                     <td>The buyer asked for changes</td>
-                    <td>The buyer sent a change request from their account.</td>
+                    <td>The buyer sent a change request from their account or the quote link.</td>
                     <td><Ui>Start a new version</Ui>, or answer with a message, then <Ui>Dismiss</Ui>.</td>
                   </tr>
                   <tr>
@@ -451,7 +452,7 @@ export default function Help() {
                 lost: the work is queued and retried automatically.
               </li>
               <li>
-                <strong>Failed background work.</strong> Owners and managers see it on the <Ui>Jobs</Ui> page and can
+                <strong>Failed background work.</strong> Owners and managers see it on the <Ui>Failed tasks</Ui> page and can
                 retry it there.
               </li>
               <li>

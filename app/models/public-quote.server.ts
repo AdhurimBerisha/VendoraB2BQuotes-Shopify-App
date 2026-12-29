@@ -41,6 +41,8 @@ const notFound = () => new Response("Not found", { status: 404, headers: PUBLIC_
 // What the page tells the buyer about the quote itself (a publicQuote.* text), or null while nothing is special.
 const buyerNotice = (status: string, superseded: boolean) => {
   if (status === "CANCELLED" || status === "EXPIRED") return "unavailable"; // no newer version is coming either
+  if (status === "ORDERED") return "ordered";
+  if (status === "DECLINED") return "declined";
   if (!superseded) return null;
   return PREPARING.includes(status) ? "updating" : "superseded"; // a newer version: not sent yet, or sent
 };
@@ -267,7 +269,7 @@ const requestQuantities = async (
     });
     if (count !== 1) return false;
     // The note is only in the thread, where customer redaction finds it.
-    await raise(tx, quote.shop, quote.id, { code: "QUANTITIES_REQUESTED", message: listed.join(", "), data });
+    await raise(tx, quote.shop, quote.id, { code: "QUANTITIES_REQUESTED", message: listed.join(", "), data }, { except: quote.assignedToUserId });
     await addMessage(tx, actor, quote.id, message, false);
     await audit(tx, actor, quote.id, "quote.quantities_requested", {
       version: version.versionNumber,

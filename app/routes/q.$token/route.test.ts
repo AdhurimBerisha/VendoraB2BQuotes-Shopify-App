@@ -349,10 +349,47 @@ test("M13.3: bad numbers, another quote's line and an unchanged form save nothin
   expect(await statusOf(post(tokenFor(SHOP_A, quote.id), [["intent", "quantities"], [foreign.id, "5"]]))).toBe(400);
   expect(await statusOf(askQuantities(quote, [5, 2], { note: "x".repeat(1001) }))).toBe(400);
 
-  const unchanged = await askQuantities(quote, [2, 2], { note: "just a note" });
+  const unchanged = await askQuantities(quote, [2, 2], { note: "  " });
   expect(unchanged.headers.get("Location")).toMatch(/\?message=unchanged#quantities$/);
   expect(await requestState(quote.id)).toEqual(NOTHING);
   expect(await requestState(other.id)).toEqual(NOTHING);
+});
+
+test("same quantities with a note: a change request in words", async () => {
+  const quote = await testQuote(SHOP_A, { lines: 2, overrides: { status: "SENT" } });
+  const response = await askQuantities(quote, [2, 2], { note: " Blue ones,\r\nplease " });
+  expect(response.headers.get("Location")).toMatch(/\?message=requested#messages$/);
+  const { attention, thread } = await requestState(quote.id);
+  expect(thread).toEqual(["Blue ones,\nplease"]);
+  expect(attention).toMatchObject([{ code: "CHANGES_REQUESTED", message: "Blue ones,\nplease" }]);
+  expect((await db.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
+});
+
+test("declining on the link: needs a reason, closes the quote, only the current sent version", async () => {
+  const decline = (quoteId: string, reason: string, message = "") =>
+    post(tokenFor(SHOP_A, quoteId), [["intent", "decline"], ["reason", reason], ["message", message]]);
+  const quote = await testQuote(SHOP_A, { overrides: { status: "SENT", expiresAt: new Date(Date.now() + 86_400_000) } });
+  const read = (id: string) => db.quote.findUniqueOrThrow({ where: { id } });
+  expect((await get(tokenFor(SHOP_A, quote.id))).data.quote?.expiresAt).toEqual(expect.any(String));
+
+  expect(await statusOf(decline(quote.id, ""))).toBe(400);
+  expect(await statusOf(decline(quote.id, "OTHER"))).toBe(400); // "Other" needs words
+  expect((await read(quote.id)).status).toBe("SENT");
+
+  await decline(quote.id, "PRICE");
+  expect(await read(quote.id)).toMatchObject({ status: "DECLINED", declineReason: "PRICE" });
+  const page = (await get(tokenFor(SHOP_A, quote.id))).data;
+  expect(page).toMatchObject({ notice: "declined", quote: { expiresAt: null, canMessage: false } });
+
+  const ordered = await testQuote(SHOP_A, { overrides: { status: "ORDERED" } });
+  await decline(ordered.id, "PRICE");
+  expect((await read(ordered.id)).status).toBe("ORDERED");
+  expect((await get(tokenFor(SHOP_A, ordered.id))).data.notice).toBe("ordered");
+
+  const revised = await testQuote(SHOP_A, { overrides: { status: "SENT" } });
+  await addVersion(revised.id, 2, [{ id: 1, quantity: 3 }], { sent: true });
+  await decline(revised.id, "PRICE"); // the old version's link
+  expect((await read(revised.id)).status).toBe("SENT");
 });
 
 test("M13.3: a full-length note with line breaks fits (browsers send them as two characters)", async () => {
@@ -469,7 +506,7 @@ test("v1 link after v2 exists: superseded, no lines or total", async () => {
 
   const result = await get(tokenFor(SHOP_A, quote.id, 1));
 
-  expect(result.data).toEqual({ superseded: true, notice: "superseded", label: expect.any(String), version: 1, quote: null });
+  expect(result.data).toEqual({ superseded: true, notice: "superseded", label: expect.any(String), seller: expect.any(String), version: 1, quote: null });
   expect(await views(SHOP_A, quote.id)).toBe(0);
 
   // v2 isn't sent yet: "being updated", still nothing of v2.

@@ -1,7 +1,7 @@
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import type { Quote, Shop } from "@prisma/client";
 import db from "../db.server";
-import { localDateString, localDaysBetween, localHour } from "../lib/dates";
+import { formatDate, localDaysBetween, localHour } from "../lib/dates";
 import { createI18n } from "../lib/i18n";
 import { logger } from "../lib/logger.server";
 import type { SystemActor } from "../models/actor";
@@ -90,7 +90,7 @@ const runBuyerReminder = async (job: BuyerReminderJob, getAdmin = getOfflineAdmi
     if (current.currentVersionId !== quote.currentVersionId || current.draftOrderId !== quote.draftOrderId) return null;
     if (!current.expiresAt || !(await isDue(tx, shop, current, now))) return null;
     await audit(tx, actor, quote.id, "quote.buyer_reminded", { expiresAt: current.expiresAt.toISOString() });
-    return { draftOrderId: current.draftOrderId ?? "", date: localDateString(current.expiresAt, shop.timezone) };
+    return { draftOrderId: current.draftOrderId ?? "", date: formatDate(current.expiresAt, "en", shop.timezone) };
   });
   if (!claimed) return;
 

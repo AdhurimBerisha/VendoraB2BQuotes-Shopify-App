@@ -5,7 +5,7 @@ import { fakeShopify } from "../test/fake-shopify";
 import { staff, testQuote, testShop } from "../test/factories";
 import type { CustomerActor } from "./actor";
 import { customerAction } from "./customer-quotes.server";
-import { listMessages, postBuyerMessage, postStaffMessage } from "./messages.server";
+import { listMessages, postBuyerMessage, postStaffMessage, unansweredMessage } from "./messages.server";
 import { redactShop } from "./privacy.server";
 
 vi.mock("../jobs/queue.server", () => ({ enqueue: vi.fn(async () => "job-id"), getBoss: vi.fn(async () => ({})) }));
@@ -57,6 +57,16 @@ const sentQuote = async (shopify: ReturnType<typeof fakeShopify>) => {
     overrides: { status: "SENT", assignedToUserId: REP, draftOrderId: shopify.drafts.at(-1)!.id },
   });
 };
+
+test("unanswered: the buyer's last message, or the note of a quantity request; not once staff wrote after it", () => {
+  const buyer = (body: string) => ({ author: "BUYER", body });
+  const request = "Other quantities, please:\nBoard: 2 → 3";
+  expect(unansweredMessage([])).toBeNull();
+  expect(unansweredMessage([buyer("When?")])).toBe("When?");
+  expect(unansweredMessage([buyer("When?"), { author: "STAFF", body: "Soon" }])).toBeNull();
+  expect(unansweredMessage([buyer(request)])).toBeNull();
+  expect(unansweredMessage([buyer(`${request}\n\nBefore February?`)])).toBe("Before February?");
+});
 
 test("staff message on a SENT quote: saved, audited, Shopify's invoice email carries it with the quote link", async () => {
   const shopify = fakeShopify();
