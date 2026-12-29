@@ -254,6 +254,11 @@ export default function Help() {
               Managers and owners approve or reject on the quote page. Rejecting needs a comment and sends the quote back
               to draft.
             </p>
+            <p>
+              For the largest quotes, <Ui>Also needs an owner</Ui> sets limits above which an owner must approve after the
+              manager. In <Ui>Settings → Team</Ui> an owner can give a person their own discount limit, which replaces the
+              store&apos;s for the quotes they submit.
+            </p>
             <div className={styles.warn}>
               <strong>Using Vendora alone?</strong>With{" "}
               <Ui>The approver must be a different person than the requester</Ui> on, nobody can approve their own
@@ -270,7 +275,8 @@ export default function Help() {
               </li>
               <li>
                 Vendora creates (or updates) the draft order in Shopify, then Shopify emails the invoice to the
-                company&apos;s main contact. The quote changes to <strong>Sent</strong>.
+                company&apos;s main contact, with the quote link. This can take up to half a minute. The quote changes to{" "}
+                <strong>Sent</strong>.
               </li>
               <li>
                 The buyer pays through Shopify&apos;s checkout and the quote changes to <strong>Ordered</strong>.
@@ -288,6 +294,11 @@ export default function Help() {
                 <Ui>Request changes</Ui> (account page) or <Ui>Ask for changes</Ui> (quote link) shows in the thread too.
               </li>
               <li>
+                If the buyer asked something you haven&apos;t answered, the question is shown above the message box when you
+                send the next version. The message you send with a quote is kept in <Ui>Messages</Ui>, where the buyer sees
+                it too.
+              </li>
+              <li>
                 On the quote link the buyer can also decline the quote, or use <Ui>Ask for changes</Ui> to change
                 quantities or write what should change. The quote and its price stay as they are; you see the request on
                 the quote page. <Ui>Revise with these quantities</Ui> starts a new
@@ -299,6 +310,15 @@ export default function Help() {
                 items until the quote expires.
               </li>
             </ul>
+            <div className={styles.tip}>
+              <strong>Follow-up</strong>In <Ui>Settings → General</Ui> you can have the sales rep reminded when a sent quote
+              isn&apos;t opened, or is opened but not ordered. <Ui>Reports</Ui> shows owners and managers how many quotes were
+              won and why quotes were lost.
+            </div>
+            <div className={styles.tip}>
+              <strong>Shopify Flow</strong>Vendora adds triggers for quotes that are approved, sent, ordered, declined or
+              expired, and a <Ui>Create quote</Ui> action, for your own workflows in Shopify Flow.
+            </div>
             <div className={styles.warn}>
               <strong>Expired or cancelled quotes</strong>Their draft order is deleted, so the invoice link stops
               working.

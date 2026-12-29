@@ -2,7 +2,11 @@
 
 Vendora is a Shopify app for B2B quotes. Your team builds quotes for your B2B companies, approval rules decide which quotes need a manager, and every approved quote becomes a Shopify draft order whose invoice Shopify emails to the buyer.
 
-Adhurim runs Vendora for you: there is nothing to host or set up outside your Shopify admin. This guide covers installing the app, setting it up, and the first quote.
+This guide is for store owners. It covers installing the app, setting it up, and the first quote.
+
+> **December 2026:** the hosted Vendora is paused, so new installs aren't possible right now. To try the app, run your own copy (see the [README](../README.md#run-your-own-copy)); from Step 2 on, this guide applies to it too.
+
+With the hosted Vendora there is nothing to host or set up outside your Shopify admin: Adhurim runs it for you.
 
 ## Before you start
 
@@ -22,7 +26,7 @@ How you install depends on the kind of store.
 
 Vendora can be installed on development stores that belong to Adhurim's Shopify organization.
 
-1. Ask Adhurim for a development store with B2B. He creates it in his organization, installs Vendora on it and invites you as staff.
+1. Ask Adhurim for a development store with B2B. Adhurim creates it, installs Vendora on it and invites you as staff.
 2. Accept the staff invitation in your email and sign in to the store's admin.
 3. Open **Apps → Vendora** in the left menu.
 
@@ -32,7 +36,7 @@ A development store you created in your own Shopify Partner account can't instal
 
 The hosted Vendora is not on the Shopify App Store, so it can't be installed on real (paid) stores.
 
-Your quotes and settings are stored on Adhurim's Vendora server. What is stored and why is in the privacy policy, linked at the bottom of the app's help pages.
+With the hosted Vendora, your quotes and settings are stored on Adhurim's server. What is stored and why is in the privacy policy, linked at the bottom of the app's help pages.
 
 ## Step 2: The setup
 
@@ -62,7 +66,11 @@ Each staff member appears in Vendora the first time they open it from **Apps →
 | Sales rep | create and send quotes; quotes above the limits need approval |
 | Viewer | look at quotes, nothing else |
 
+The owner can also give a person their own discount limit there, and require an owner's sign-off for the largest quotes in **Settings → Approval rules**.
+
 ## Step 4: Let buyers see their quotes (optional)
+
+Every buyer already gets a private link to the quote by email, where they can accept, ask for changes, decline, write a message or download the PDF. These two additions are optional.
 
 **A Quotes page in your customers' accounts.** There, buyers accept a quote (which takes them to checkout), decline it, or ask for changes.
 
@@ -81,12 +89,21 @@ Requests arrive in Vendora as draft quotes. Check the prices, then submit them l
 
 1. **Quotes → New quote:** pick the company location, press **Add products**, then adjust quantities, prices or discounts and press **Save lines**.
 2. **Submit:** within your approval rules the quote is approved at once. Otherwise a manager approves or rejects it on the quote page.
-3. **Send:** Vendora creates the draft order in Shopify, and Shopify emails the invoice to the company's main contact.
-4. The buyer pays, or accepts in their account, and the quote changes to **Ordered**.
+3. **Send:** Vendora creates the draft order in Shopify, and Shopify emails the invoice, with the quote link, to the company's main contact. This can take up to half a minute.
+4. **The buyer answers:**
+   - **Accepts:** they place the order in Shopify's checkout, and the quote changes to **Ordered**.
+   - **Asks for changes:** the quote shows what they want. Press **Revise with these quantities** or **Start a new version**, then submit and send it again. If they asked a question, it is shown above the message box when you send.
+   - **Declines:** the quote closes with their reason. You can still revise it.
 
 Need to change a submitted quote? Use **Revise (new version)**. Every version keeps its own PDF.
 
-Vendora doesn't send its own emails yet (approval requests, expiry reminders). Check the **Dashboard** for quotes waiting for approval or about to expire. Shopify's invoice email to buyers works as usual.
+The line under the quote's status tells you what happens next. The **Dashboard** lists quotes that need attention, wait for your approval or expire soon.
+
+**Emails:** Vendora emails staff, for example when a quote needs approval, or a buyer opens, answers or orders it. Each person chooses their emails in **Settings → Notifications**. Reminders to follow up, and a reminder to the buyer before a quote expires, are off until you set the days in **Settings → General**. In your own copy, staff emails need a sender first (README, [Environment](../README.md#environment)).
+
+**The invoice email** is Shopify's. Its "Confirm order" button and design come from your store's draft order invoice template, which you can change in Shopify admin → **Settings → Notifications**.
+
+**Shopify Flow:** Vendora adds triggers (quote approved, sent, ordered, declined, expired) and a *Create quote* action for your own workflows.
 
 ## Help and support
 
