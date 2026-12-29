@@ -1,3 +1,37 @@
+# Vendora
+
+What changed in Vendora, newest first. The changelog of the Shopify app template it was built from follows [below](#shopifyshopify-app-template-react-router).
+
+## December 2026
+
+**Clearer for first-time users (29–30 December)**
+- The quote page says what happens next, warns about unsaved edits before Submit and Send, and saves expiry, payment terms and PO number together.
+- On the quote link buyers can ask for any change or decline the quote.
+- A buyer's unanswered question is shown when you send the next version, and the message sent with a quote is kept in the thread.
+- The invoice email has a shorter quote link, clearer text and the version number in the subject. Links sent before still work.
+- The dashboard shows company names. A sales rep who is also a manager gets one email per buyer request.
+
+**Buyer requests and reuse (24–28 December)**
+- Buyers see what changed since the last version they were sent, and can ask for other quantities. Staff start a new version with them in one click.
+- Optional reminder to the buyer before a quote expires. The link keeps working when a quote is extended.
+- Duplicate a quote for another company, with that company's contact, prices and payment terms.
+
+**Reliability (9–23 December)**
+- Fixes for actions that overlap (paying, revising, cancelling, expiring, syncing) and for Shopify calls that fail or time out partway.
+- Data is kept when the app is reinstalled soon after an uninstall. Rate limits on buyer requests.
+
+**Selling tools (1–5 December)**
+- Second approval by an owner, and a discount limit per person.
+- Decline reasons, pasting lines from a spreadsheet, quantity price breaks, optional and alternative lines, and messages between staff and buyer.
+- Shopify Flow action *Create quote*.
+
+## November 2026
+
+- Quote list: saved views, a *Next* column and bulk actions. Reports on won and lost quotes.
+- Cost and margin with a minimum-margin rule, payment terms and deposit, buyer views and follow-up reminders.
+- Duplicate a quote, custom items, PO numbers and Shopify Flow triggers.
+- First complete version: quotes with versions and approvals, draft order sync, PDF, quote links, customer account page, storefront quote requests, CSV import, setup wizard and help pages.
+
 # @shopify/shopify-app-template-react-router
 
 ## 2026.10.21

@@ -12,11 +12,11 @@ and prints each one's time and which index it used. Target: every query under 10
 
 ## Webhook burst
 `k6 run -e APP_URL=… -e SHOPIFY_API_SECRET=… -e SHOP=… load/webhook-burst.js`
-Targets: 1 000 deliveries in 50 s, all 200, p95 < 1 s; the `process-webhook` queue drains in < 5 min (Jobs page).
+Targets: 1 000 deliveries in 50 s, all 200, p95 < 1 s; the `process-webhook` queue drains in < 5 min (**Failed tasks** page).
 
 ## 10 000-row CSV import
 1. `node load/make-csv.mjs <real dev-store SKUs, comma separated> 10000 > load/big.csv`
-2. Upload it on a draft quote (Import CSV). Time it until the import is READY: target < 60 s. Watch server memory: target < 512 MB.
+2. Upload it on a draft quote (**Import lines**). Time it until the import is READY: target < 60 s. Watch server memory: target < 512 MB.
 3. Commit it; the quote has one merged line per SKU.
 
 ## Concurrent edits
