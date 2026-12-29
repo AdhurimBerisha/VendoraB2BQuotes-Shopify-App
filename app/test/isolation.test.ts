@@ -84,6 +84,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "messages.listMessages": NA("where { shop, quoteId }"),
   "messages.postBuyerMessage": NA("takes a quote the caller already found for the buyer"),
   "messages.postStaffMessage": HERE,
+  "messages.unansweredMessage": NA("pure"),
   "notify.adminUrl": NA("pure"),
   "notify.notify": "notify.server.test.ts",
   "shop.assertB2b": NA("own shop only, no id"),

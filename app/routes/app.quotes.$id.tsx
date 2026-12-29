@@ -25,7 +25,7 @@ import { can, requirePermission } from "../models/permissions";
 import { BLOCKING, CHOICES, type LineProblem, breaksLabel, marginOf, storedBreaks } from "../models/pricing";
 import { cancelQuote, getQuote, quoteLabel, savePaymentTerms, setExpiry, setPoNumber } from "../models/quote.server";
 import { getShop } from "../models/shop.server";
-import { listMessages, postStaffMessage } from "../models/messages.server";
+import { listMessages, postStaffMessage, unansweredMessage } from "../models/messages.server";
 import { listStaff } from "../models/staff.server";
 import { requestSync, sendQuote } from "../models/sync.server";
 import { logger } from "../lib/logger.server";
@@ -223,6 +223,7 @@ export const loader = withUserErrors(async ({ request, params }: LoaderFunctionA
       author: message.author === "STAFF" ? (staffName(message.staffUserId) ?? "") : null,
       body: message.body,
     })),
+    unanswered: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "SENT"].includes(quote.status) ? unansweredMessage(messages) : null,
     perms: {
       create: can(actor, "quote.create"),
       edit: can(actor, "quote.edit"),
@@ -516,7 +517,9 @@ export default function QuoteDetail() {
         <SendSection
           onSend={(message) => submitSaved("send", { message })}
           busy={fetcher.state !== "idle" || sending}
+          sending={sending}
           syncing={syncing}
+          unanswered={data.unanswered}
         />
       )}
       <CustomerSection customer={data.customer} />
@@ -537,7 +540,9 @@ export default function QuoteDetail() {
         <ApprovalSection approval={data.approval} onDecide={submit} busy={fetcher.state !== "idle"} />
       )}
       <DetailsSection data={data} onDirty={setDetailsDirty} />
-      {(data.messages.length > 0 || perms.message) && <MessagesSection messages={data.messages} canWrite={perms.message} />}
+      {(data.messages.length > 0 || perms.message) && (
+        <MessagesSection messages={data.messages} canWrite={perms.message} unanswered={data.unanswered !== null} isSent={quote.status === "SENT"} />
+      )}
       <ShopifySection data={data} onRetry={() => submit("retrySync")} busy={fetcher.state !== "idle"} />
       <VersionsSection versions={data.versions} onPdf={downloadPdf} />
       <HistorySection history={data.history} />
@@ -1378,7 +1383,19 @@ function ApprovalSection({
   );
 }
 
-function SendSection({ onSend, busy, syncing }: { onSend: (message: string) => void; busy: boolean; syncing: boolean }) {
+function SendSection({
+  onSend,
+  busy,
+  sending,
+  syncing,
+  unanswered,
+}: {
+  onSend: (message: string) => void;
+  busy: boolean;
+  sending: boolean;
+  syncing: boolean;
+  unanswered: string | null;
+}) {
   const { t } = useTranslation();
   const [message, setMessage] = useState("");
   // Approve is further down the page: show this next step, at the top, when it appears.
@@ -1389,6 +1406,13 @@ function SendSection({ onSend, busy, syncing }: { onSend: (message: string) => v
     <s-section heading={t("quote.send.title")}>
       <s-stack direction="block" gap="base">
         <s-paragraph>{t("quote.send.help")}</s-paragraph>
+        {unanswered && (
+          <s-banner tone="info" heading={t("quote.send.unanswered")}>
+            {unanswered.split("\n").map((line, index) => (
+              <s-paragraph key={index}>{line}</s-paragraph>
+            ))}
+          </s-banner>
+        )}
         <s-text-area
           label={t("quote.send.message")}
           value={message}
@@ -1399,6 +1423,7 @@ function SendSection({ onSend, busy, syncing }: { onSend: (message: string) => v
         <s-button variant="primary" onClick={() => onSend(message)} disabled={syncing} {...(busy ? { loading: true } : {})}>
           {t("quote.send.button")}
         </s-button>
+        {sending && <s-paragraph>{t("quote.send.sending")}</s-paragraph>}
       </s-stack>
     </s-section>
   );
@@ -1487,7 +1512,17 @@ function VersionsSection({
 }
 
 // M12.5: the thread with the buyer. Staff write while the quote is SENT; Shopify's invoice email tells the buyer.
-function MessagesSection({ messages, canWrite }: { messages: LoaderData["messages"]; canWrite: boolean }) {
+function MessagesSection({
+  messages,
+  canWrite,
+  unanswered,
+  isSent,
+}: {
+  messages: LoaderData["messages"];
+  canWrite: boolean;
+  unanswered: boolean;
+  isSent: boolean;
+}) {
   const { t } = useTranslation();
   const fetcher = useFetcher<typeof action>();
   const [body, setBody] = useState("");
@@ -1516,6 +1551,7 @@ function MessagesSection({ messages, canWrite }: { messages: LoaderData["message
             </s-box>
           ))
         )}
+        {unanswered && <s-banner tone="info">{t(isSent ? "quote.messages.unanswered" : "quote.messages.unansweredLater")}</s-banner>}
         {canWrite && (
           <fetcher.Form method="post">
             <input type="hidden" name="intent" value="message" />

@@ -36,9 +36,10 @@ const UNAPPROVED = ["DRAFT", "PENDING_APPROVAL"];
 class SyncInFlight extends Error {}
 
 // versionId: the version "Send" was clicked for; a newer one is synced but not emailed.
-type SendRequest = { message: string; versionId?: string };
+// by: the staff member who wrote the message.
+type SendRequest = { message: string; versionId?: string; by?: string };
 type SyncJob = { shop: string; quoteId: string; op: "upsert" | "delete"; send?: SendRequest };
-type SendInvoiceJob = { shop: string; quoteId: string; versionId: string; message: string };
+type SendInvoiceJob = { shop: string; quoteId: string; versionId: string; message: string; by?: string };
 type QuoteWithVersion = Prisma.QuoteGetPayload<{ include: { currentVersion: { include: { lines: true } } } }>;
 type VersionToSync = NonNullable<QuoteWithVersion["currentVersion"]>;
 
@@ -82,7 +83,11 @@ const sendQuote = async (actor: StaffActor, quoteId: string, message: string) =>
     ((line.problems as LineProblem[] | null) ?? []).some((problem) => BLOCKING.includes(problem)),
   );
   if (blocked) throw new UserError("quote.errors.blockingProblems");
-  await requestSync(actor, quoteId, { message: message.slice(0, 5000), versionId: quote.currentVersion.id });
+  await requestSync(actor, quoteId, {
+    message: message.slice(0, 5000),
+    versionId: quote.currentVersion.id,
+    by: actor.userId?.toString(),
+  });
 };
 
 // Closed while a sync ran: the cancel or expiry may have seen no draft order, or its delete job ran too early.
@@ -289,7 +294,7 @@ const doUpsert = async (admin: AdminApiContext, quote: QuoteWithVersion, version
       return;
     }
     if (send && (!send.versionId || send.versionId === version.id)) {
-      const sendJob: SendInvoiceJob = { shop: quote.shop, quoteId: quote.id, versionId: version.id, message: send.message };
+      const sendJob: SendInvoiceJob = { shop: quote.shop, quoteId: quote.id, versionId: version.id, message: send.message, by: send.by };
       await enqueue("send-invoice", sendJob, { singletonKey: version.id, tx });
     }
   });
@@ -348,6 +353,9 @@ const doDelete = async (admin: AdminApiContext, quote: { id: string; shop: strin
   });
 };
 
+// Kept with the failure, so "Send again" sends the same message.
+const unsentMessage = (job: SendInvoiceJob) => ({ versionId: job.versionId, text: job.message });
+
 // Sends Shopify's invoice for a synced, approved version. One email per version, also after crashes.
 const runSendInvoice = async (admin: AdminApiContext, job: SendInvoiceJob) => {
   const quote = await db.quote.findFirstOrThrow({
@@ -382,7 +390,7 @@ const runSendInvoice = async (admin: AdminApiContext, job: SendInvoiceJob) => {
   const failed = async (message: string) => {
     await db.$transaction(async (tx) => {
       await tx.quote.update({ where: { id: quote.id }, data: { invoiceSentVersionId: null } });
-      await raise(tx, job.shop, quote.id, { code: "INVOICE_FAILED", message });
+      await raise(tx, job.shop, quote.id, { code: "INVOICE_FAILED", message, data: unsentMessage(job) });
       await audit(tx, system(job.shop, "send-invoice"), quote.id, "invoice.failed", { message });
     });
   };
@@ -422,6 +430,13 @@ const markSent = async (quoteId: string, job: SendInvoiceJob, invoiceUrl: string
     await transition(tx, job.shop, quoteId, "send", "SENT", { invoiceUrl });
     await clearAttention(tx, job.shop, quoteId, ["INVOICE_FAILED"]);
     await audit(tx, system(job.shop, "send-invoice"), quoteId, "quote.sent", { versionId: job.versionId });
+    // In the thread too: the buyer sees it with their own messages, and staff see that it was answered.
+    const body = job.message.trim();
+    if (body) {
+      await tx.quoteMessage.create({
+        data: { shop: job.shop, quoteId, author: "STAFF", staffUserId: job.by ? BigInt(job.by) : null, body },
+      });
+    }
   });
   logger.info({ shop: job.shop, quoteId, versionId: job.versionId }, "quote sent");
 };
@@ -444,7 +459,7 @@ const giveUpInvoice = async (job: SendInvoiceJob, error: string) => {
   await db.$transaction(async (tx) => {
     const quote = await tx.quote.findFirst({ where: { id: job.quoteId, shop: job.shop }, select: { status: true } });
     if (quote?.status !== "APPROVED") return; // sent or closed meanwhile
-    await raise(tx, job.shop, job.quoteId, { code: "INVOICE_FAILED", message: error });
+    await raise(tx, job.shop, job.quoteId, { code: "INVOICE_FAILED", message: error, data: unsentMessage(job) });
     await audit(tx, system(job.shop, "send-invoice"), job.quoteId, "invoice.failed", { message: error });
   });
 };

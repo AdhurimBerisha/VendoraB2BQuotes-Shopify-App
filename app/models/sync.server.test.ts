@@ -7,6 +7,7 @@ import { fakeShopify } from "../test/fake-shopify";
 import { staff, testQuote, testShop } from "../test/factories";
 import type { AttentionItem } from "./attention";
 import { raise } from "./attention.server";
+import { resolveAttention } from "./attention-actions.server";
 import { runReconcileShop } from "../jobs/reconcile.server";
 import { redactShop } from "./privacy.server";
 import { cancelQuote, expireQuote, savePaymentTerms, setPoNumber } from "./quote.server";
@@ -386,6 +387,32 @@ test("send-invoice: one invoice, quote SENT", async () => {
   expect(saved.invoiceSentVersionId).toBe(job.versionId);
 });
 
+test("send-invoice: the message is in the thread once, by who sent it; no message → nothing in the thread", async () => {
+  const shopify = fakeShopify();
+  const job = await syncedApprovedQuote(shopify);
+  await runSendInvoice(shopify.admin, { ...job, message: " Yes, before February ", by: "7" });
+  await runSendInvoice(shopify.admin, { ...job, message: " Yes, before February ", by: "7" });
+  expect(await db.quoteMessage.findMany({ where: { quoteId: job.quoteId } })).toEqual([
+    expect.objectContaining({ author: "STAFF", staffUserId: 7n, body: "Yes, before February" }),
+  ]);
+
+  const silent = await syncedApprovedQuote(shopify);
+  await runSendInvoice(shopify.admin, { ...silent, message: "" });
+  expect(await db.quoteMessage.count({ where: { quoteId: silent.quoteId } })).toBe(0);
+});
+
+test("send-invoice: from version 2 the subject says so; the link text offers changes and the link is short", async () => {
+  const shopify = fakeShopify();
+  const graphql = vi.spyOn(shopify.admin, "graphql");
+  const job = await syncedApprovedQuote(shopify);
+  await db.quoteVersion.update({ where: { id: job.versionId }, data: { versionNumber: 2 } });
+  await runSendInvoice(shopify.admin, job);
+  const send = graphql.mock.calls.find(([query]) => String(query).includes("VendoraInvoiceSend"));
+  const { email } = (send?.[1] as unknown as { variables: { email: { subject: string; customMessage: string } } }).variables;
+  expect(email.subject).toMatch(/^Quote Q-\d+ – version 2$/);
+  expect(email.customMessage).toMatch(/^Hi\n\nNot ready to confirm\? .*ask for changes.*: \S*\/q\/\S{1,120}$/);
+});
+
 test("send-invoice runs twice: one invoice", async () => {
   const shopify = fakeShopify();
   const job = await syncedApprovedQuote(shopify);
@@ -420,6 +447,15 @@ test("send-invoice: contact without email → INVOICE_FAILED, stays APPROVED", a
   expect(saved.status).toBe("APPROVED");
   expect(saved.invoiceSentVersionId).toBeNull();
   expect(codes(saved.attention)).toEqual(["INVOICE_FAILED"]);
+  expect(await db.quoteMessage.count({ where: { quoteId: job.quoteId } })).toBe(0); // the buyer didn't get it
+
+  // "Send again" sends the same message.
+  await resolveAttention(staff(SHOP, shopify.admin), job.quoteId, "INVOICE_FAILED", "retrySend");
+  expect(enqueueMock).toHaveBeenLastCalledWith(
+    "sync-draft-order",
+    expect.objectContaining({ send: { message: "Hi", versionId: job.versionId, by: "1" } }),
+    expect.anything(),
+  );
 });
 
 // Overlapping actions (bug hunt round 5).

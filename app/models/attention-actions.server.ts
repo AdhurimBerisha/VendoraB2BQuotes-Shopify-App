@@ -93,7 +93,12 @@ const resolveAttention = async (actor: StaffActor, quoteId: string, code: Attent
       if (isRevisable(quote.status)) await reviseQuote(actor, quoteId); // DRAFT: already editable
       break;
     case "retrySend":
-      await sendQuote(actor, quoteId, "");
+      // The message of the failed send, unless the quote was revised since (it may not fit any more).
+      await sendQuote(
+        actor,
+        quoteId,
+        item.data?.versionId === quote.currentVersionId && typeof item.data?.text === "string" ? item.data.text : "",
+      );
       break;
     case "dismiss":
       break;
