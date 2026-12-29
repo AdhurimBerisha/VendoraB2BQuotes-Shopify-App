@@ -75,8 +75,8 @@ test("due: queued, one email with the date and link; a second run sends none; an
   const send = graphql.mock.calls.find(([query]) => String(query).includes("VendoraInvoiceSend"));
   const { email } = (send?.[1] as { variables: { email: { to: string; subject: string; customMessage: string } } }).variables;
   expect(email.to).toBe("buyer@example.com");
-  expect(email.subject).toMatch(/^Quote .*\d+ expires on 2026-12-12$/);
-  expect(email.customMessage).toMatch(/valid until 2026-12-12[\s\S]*\/q\//);
+  expect(email.subject).toMatch(/^Quote .*\d+ expires on Dec 12, 2026$/);
+  expect(email.customMessage).toMatch(/valid until Dec 12, 2026[\s\S]*\/q\//);
 
   await db.quote.update({ where: { id: quote.id }, data: { expiresAt: new Date("2026-12-20T23:59:59.999Z") } });
   await run(shopify, quote);

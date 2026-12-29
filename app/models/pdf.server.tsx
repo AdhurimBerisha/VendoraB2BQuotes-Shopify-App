@@ -2,7 +2,7 @@ import { logger } from "../lib/logger.server";
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import { renderToBuffer } from "@react-pdf/renderer";
 import db from "../db.server";
-import { localDateString } from "../lib/dates";
+import { formatDate } from "../lib/dates";
 import { NotFoundError } from "../lib/errors";
 import { createI18n } from "../lib/i18n";
 import { type Money, formatMoney } from "../lib/money";
@@ -47,8 +47,8 @@ const loadQuotePdfData = async (
     locale: i18n.language,
     numberLabel: `${settings.quotePrefix}${quote.number}`,
     version: version.versionNumber,
-    issuedAt: localDateString(version.lockedAt ?? version.createdAt, settings.timezone),
-    expiresAt: quote.expiresAt ? localDateString(quote.expiresAt, settings.timezone) : null,
+    issuedAt: formatDate(version.lockedAt ?? version.createdAt, i18n.language, settings.timezone),
+    expiresAt: quote.expiresAt ? formatDate(quote.expiresAt, i18n.language, settings.timezone) : null,
     poNumber: quote.poNumber,
     // M10.4: e.g. "Payment terms: Net 30 · 30 % deposit at checkout"; null without terms.
     paymentTerms: quote.paymentTermsName

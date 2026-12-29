@@ -1,5 +1,5 @@
 {
-  "nav": { "dashboard": "Dashboard", "quotes": "Quotes", "jobs": "Jobs", "settings": "Settings", "help": "Help", "reports": "Reports" },
+  "nav": { "dashboard": "Dashboard", "quotes": "Quotes", "jobs": "Failed tasks", "settings": "Settings", "help": "Help", "reports": "Reports" },
   "common": { "save": "Save" },
   "roles": { "OWNER": "Owner", "MANAGER": "Manager", "REP": "Sales rep", "VIEWER": "Viewer" },
   "errors": {
@@ -26,7 +26,7 @@
     },
     "attention": "Needs attention",
     "allClear": "All clear.",
-    "syncProblem": "Sync problem",
+    "syncProblem": "Problem with the draft order in Shopify",
     "pending": "Waiting for your approval",
     "expiring": "Expiring soon",
     "nothingExpiring": "No quotes expire in the next 3 days.",
@@ -163,10 +163,14 @@
     "heading": "{{label}} · v{{version}}",
     "rep": "Sales rep: {{name}}",
     "pdfFailed": "The PDF couldn't be created. Try again.",
+    "details": { "title": "Quote details", "save": "Save details" },
+    "nextStep": {
+      "DRAFT": "When the quote is ready, save it and press Submit. If it is within your approval rules, it is approved right away and you can send it. If not, it waits for approval first. The buyer gets nothing until you press Send.",
+      "PENDING_APPROVAL": "Waiting for approval. The buyer hasn't been sent this version. You can send it once it is approved."
+    },
     "expiry": {
       "label": "Expires on",
-      "help": "At the end of this day in the shop's time zone. Expired quotes can't be paid.",
-      "save": "Save date"
+      "help": "At the end of this day in the shop's time zone. Expired quotes can't be paid."
     },
     "expires": "Expires {{date}}",
     "views": "Viewed {{count}}× · last {{at}}",
@@ -200,19 +204,17 @@
       "help": "Starts with the company location's terms. Goes to the draft order and the buyer's invoice.",
       "deposit": "Deposit at checkout (%)",
       "depositHelp": "Optional, 1–99. Needs payment terms.",
-      "save": "Save payment terms",
       "value": "Payment terms: {{terms}}",
       "valueDeposit": "Payment terms: {{terms}} · {{pct}} % deposit at checkout"
     },
     "poNumber": {
       "label": "PO number",
       "help": "The buyer's purchase order number. It goes on the Shopify order. The buyer can also add it before paying.",
-      "save": "Save PO number",
       "value": "PO number: {{po}}"
     },
     "cancelModal": {
       "heading": "Cancel this quote?",
-      "body": "The quote can't be sent or ordered after this. Its draft order in Shopify is deleted, so the customer's invoice link stops working.",
+      "body": "The quote can't be sent or ordered after this. Its draft order in Shopify is deleted, so the buyer's invoice link stops working.",
       "reason": "Reason (optional)",
       "confirm": "Cancel quote"
     },
@@ -222,7 +224,7 @@
       "blockingLines_other": "{{count}} lines must be fixed before the quote can be submitted or sent."
     },
     "customer": {
-      "title": "Customer",
+      "title": "Buyer",
       "unavailable": "Not available from Shopify",
       "noAddress": "No shipping address",
       "noEmail": "No email address",
@@ -308,9 +310,9 @@
       "reject": "Reject"
     },
     "send": {
-      "title": "Send to the customer",
+      "title": "Send to the buyer",
       "help": "Creates or updates the draft order in Shopify, then Shopify emails the invoice to the company contact.",
-      "message": "Message to the customer",
+      "message": "Message to the buyer (optional)",
       "button": "Send"
     },
     "shopify": {
@@ -320,7 +322,7 @@
       "openOrderNamed": "Open order {{name}}",
       "invoiceSent": "Invoice sent {{date}}",
       "final": "Final in Shopify: subtotal {{subtotal}}, tax {{tax}}, total {{total}}",
-      "retry": "Sync again"
+      "retry": "Try again"
     },
     "versions": {
       "title": "Versions",
@@ -360,7 +362,7 @@
     "history": {
       "title": "History",
       "row": "{{at}} · {{who}} · {{what}}",
-      "actors": { "STAFF": "Staff", "CUSTOMER": "Customer", "SYSTEM": "Vendora", "WEBHOOK": "Shopify" }
+      "actors": { "STAFF": "Staff", "CUSTOMER": "Buyer", "SYSTEM": "Vendora", "WEBHOOK": "Shopify" }
     },
     "declineReasons": {
       "PRICE": "Price too high",
@@ -373,6 +375,7 @@
     "errors": {
       "locationNotFound": "Company location not found.",
       "noMainContact": "{{company}} has no main contact. Set one in Shopify admin → Customers → Companies.",
+      "unsavedChanges": "You have unsaved changes. Save them first, then try again.",
       "invalidTransition": "This quote can't do that in its current status.",
       "changedByOther": "Someone else changed this quote. Reload to see the latest version.",
       "versionLocked": "This version is locked. Revise the quote to make changes.",
@@ -410,7 +413,7 @@
       "revised": "started a new version",
       "duplicated": "duplicated the quote",
       "sent": "sent the invoice",
-      "ordered": "the customer placed the order",
+      "ordered": "the buyer placed the order",
       "cancelled": "cancelled the quote",
       "expired": "the quote expired",
       "expiry_changed": "changed the expiry date",
@@ -428,13 +431,13 @@
       "requested_again": "the buyer asked for this quote again"
     },
     "sync": {
-      "requested": "asked to sync with Shopify",
-      "succeeded": "synced the draft order",
+      "requested": "asked to update the draft order",
+      "succeeded": "updated the draft order",
       "adopted": "linked the existing draft order",
       "failed": "Shopify rejected the draft order",
-      "tag_collision": "found another draft order with this quote's tag",
+      "tag_collision": "found another draft order marked as this quote",
       "deleted": "deleted the draft order",
-      "gave_up": "stopped retrying the sync"
+      "gave_up": "stopped trying to update the draft order"
     },
     "attention": { "raised": "flagged a problem", "resolved": "resolved a problem" },
     "job": { "retried": "retried failed background work" },
@@ -471,19 +474,19 @@
     }
   },
   "sync": {
-    "errors": { "alreadyRunning": "Already syncing with Shopify." },
+    "errors": { "alreadyRunning": "The draft order is already being updated." },
     "status": {
       "NONE": "Not in Shopify",
-      "QUEUED": "Waiting to sync",
-      "SYNCING": "Syncing…",
+      "QUEUED": "Waiting to update Shopify",
+      "SYNCING": "Updating Shopify…",
       "SYNCED": "In Shopify",
-      "FAILED": "Sync failed",
+      "FAILED": "Shopify update failed",
       "NEEDS_ATTENTION": "Needs attention"
     }
   },
   "attention": {
     "SYNC_FAILED": "Shopify rejected the draft order: {{message}}",
-    "TAG_COLLISION": "Another draft order carries this quote's tag.",
+    "TAG_COLLISION": "Another draft order in Shopify is marked as this quote.",
     "DRAFT_DELETED": "The draft order was deleted in Shopify.",
     "CHANGED_IN_SHOPIFY": "The draft order was edited in Shopify.",
     "PRODUCT_DELETED": "A product in this quote was deleted.",
@@ -514,17 +517,17 @@
     }
   },
   "degraded": {
-    "shopify": "Shopify is responding slowly. Your changes are saved and will sync automatically.",
+    "shopify": "Shopify is responding slowly. Your changes are saved and will be sent to Shopify automatically.",
     "email": "Emails are delayed. They are queued and will be sent automatically."
   },
   "jobs": {
-    "title": "Jobs",
-    "empty": "No failed background work. A job you retry runs again in the background and shows up here again if it still fails.",
+    "title": "Failed tasks",
+    "empty": "No failed tasks. A task you retry runs again in the background and shows up here again if it still fails.",
     "columns": { "queue": "Task", "quote": "Quote", "error": "Last error", "attempts": "Attempts", "failedAt": "Failed", "action": "Action" },
     "retry": "Retry",
     "retryLabel": "Retry {{queue}}",
     "queues": {
-      "sync-draft-order": "Sync draft order",
+      "sync-draft-order": "Update draft order",
       "send-invoice": "Send invoice",
       "process-webhook": "Shopify update",
       "import-csv": "CSV import",
@@ -626,7 +629,7 @@
         "quotes": "Creating a quote",
         "csv": "Importing a CSV file",
         "approvals": "Approvals",
-        "sending": "Sending and customer acceptance",
+        "sending": "Sending and buyer acceptance",
         "customer-accounts": "Customer account page",
         "quote-requests": "Quote requests from the store",
         "troubleshooting": "Troubleshooting"
@@ -807,7 +810,9 @@
     "pageTitle": "Quote",
     "skip": "Skip to quote",
     "updating": "This quote is being updated. You'll get an email when the new version is ready.",
-    "unavailable": "This quote is no longer available. Contact the seller if you still need it.",
+    "unavailable": "This quote is no longer available. Contact {{shop}} if you still need it.",
+    "ordered": "This quote has been ordered. There is nothing more to do here.",
+    "declined": "This quote was declined. Contact {{shop}} if you still need it.",
     "superseded": "This quote was updated. Check your email for the latest version.",
     "priceBreaks": "Price breaks: {{breaks}}",
     "validUntil": "Valid until {{date}}",
@@ -819,6 +824,7 @@
     "note": "Note",
     "downloadPdf": "Download PDF",
     "accept": "Review and accept",
+    "acceptHelp": "Takes you to the checkout of {{shop}}, where you review and place the order. Nothing is ordered before that.",
     "poNumber": "Your PO number (optional)",
     "optional": "Optional",
     "option": "Option {{group}}",
@@ -829,24 +835,32 @@
     },
     "messages": {
       "title": "Messages",
-      "empty": "No messages yet. Ask the seller a question here.",
+      "empty": "No messages yet. Ask {{shop}} a question here.",
       "you": "You",
       "label": "Your message",
       "send": "Send message",
       "sent": "Message sent.",
-      "requested": "Request sent. The seller will answer with a new version or a message.",
+      "requested": "Request sent. {{shop}} will answer with a new version or a message.",
       "limited": "Too many messages. Wait a while, then try again.",
       "closed": "This quote isn't open for messages any more."
     },
     "quantities": {
-      "title": "Ask for other quantities",
-      "help": "Your quote and its price stay the same until the seller sends you a new version.",
-      "note": "Note (optional)",
+      "title": "Ask for changes",
+      "help": "Change the quantities, or write what you would like changed. Your quote and its price stay the same until {{shop}} sends you a new version.",
+      "note": "What else should change? (optional)",
       "send": "Send request",
-      "unchanged": "Change at least one quantity first.",
+      "unchanged": "Change a quantity or write what should change first.",
       "message": "Other quantities, please:",
       "change": "{{title}}: {{from}} → {{to}}",
       "more": "and {{count}} more"
+    },
+    "decline": {
+      "title": "Decline this quote",
+      "reason": "Why are you declining?",
+      "choose": "Choose a reason",
+      "message": "Anything else to tell us? (optional)",
+      "messageRequired": "Tell us more (required)",
+      "send": "Decline quote"
     },
     "choiceHelp": "Tick the optional items you want and pick one item from each option group. The total updates as you choose.",
     "errors": {
@@ -896,7 +910,7 @@
       }
     },
     "welcome": {
-      "draftOrders": "A draft order in Shopify for every approved quote, kept in sync when the quote changes.",
+      "draftOrders": "A draft order in Shopify for every approved quote, updated when the quote changes.",
       "emails": "Emails to your team and your buyers: approvals, quotes and reminders before a quote expires.",
       "customerPage": "A page in your buyers' customer accounts where they see, accept or decline their quotes."
     },

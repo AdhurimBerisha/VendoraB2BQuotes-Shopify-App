@@ -61,6 +61,7 @@ const MODEL_FUNCTIONS: Record<string, string> = {
   "customer-quotes.customerAction": HERE,
   "customer-quotes.customerMessage": HERE,
   "customer-quotes.customerSetPoNumber": HERE,
+  "customer-quotes.linkAction": "routes/q.$token/route.test.ts",
   "customer-quotes.listCustomerQuotes": HERE,
   "customer-quotes.shopFromDest": NA("pure"),
   "flow.queueFlowTrigger": NA("called by audit() with the acting shop, inside its transaction"),

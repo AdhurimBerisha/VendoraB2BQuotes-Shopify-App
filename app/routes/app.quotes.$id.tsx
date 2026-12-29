@@ -315,9 +315,14 @@ const intentSchema = z.discriminatedUnion("intent", [
     action: z.string().max(40),
   }),
   z.object({ intent: z.literal("cancel"), reason: z.string().max(500).optional() }),
-  z.object({ intent: z.literal("setExpiry"), expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
-  z.object({ intent: z.literal("setPoNumber"), poNumber: z.string().max(100) }),
-  z.object({ intent: z.literal("setPaymentTerms"), templateId: z.string().max(100), depositPct: z.string().max(3) }),
+  // Only the fields that were changed on the page.
+  z.object({
+    intent: z.literal("saveDetails"),
+    expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    poNumber: z.string().max(100).optional(),
+    templateId: z.string().max(100).optional(),
+    depositPct: z.string().max(3).default(""),
+  }),
   z.object({ intent: z.literal("message"), body: z.string().max(1000) }), // M12.5
 ]);
 
@@ -365,17 +370,16 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       case "cancel":
         await cancelQuote(actor, id, input.reason);
         break;
-      case "setExpiry":
-        await setExpiry(actor, id, input.expiresOn);
-        break;
-      case "setPaymentTerms":
-        await savePaymentTerms(actor, id, {
-          templateId: input.templateId === NO_TERMS ? null : input.templateId,
-          depositPct: input.depositPct.trim() === "" ? null : Number(input.depositPct),
-        });
-        break;
-      case "setPoNumber":
-        await setPoNumber(actor, id, input.poNumber);
+      case "saveDetails":
+        // One after the other: if one is refused, the ones before it stay saved and the page shows them.
+        if (input.templateId !== undefined) {
+          await savePaymentTerms(actor, id, {
+            templateId: input.templateId === NO_TERMS ? null : input.templateId,
+            depositPct: input.depositPct.trim() === "" ? null : Number(input.depositPct),
+          });
+        }
+        if (input.poNumber !== undefined) await setPoNumber(actor, id, input.poNumber);
+        if (input.expiresOn !== undefined) await setExpiry(actor, id, input.expiresOn);
         break;
       case "message":
         ({ emailError } = await postStaffMessage(actor, id, input.body));
@@ -395,6 +399,16 @@ export default function QuoteDetail() {
   const busy = fetcher.state !== "idle" ? { loading: true } : {};
   const submit = (intent: string, fields: Record<string, string> = {}) =>
     fetcher.submit({ intent, ...fields }, { method: "post" });
+  // Submit and Send use what is saved, not what is on the screen: with unsaved edits, ask to save first.
+  const [linesDirty, setLinesDirty] = useState(false);
+  const [detailsDirty, setDetailsDirty] = useState(false);
+  const [unsavedResult, setUnsavedResult] = useState<{ ok: false; error: { key: string; params: Record<string, string> } } | null>(null);
+  const unsaved = linesDirty || detailsDirty;
+  const submitSaved = (intent: string, fields: Record<string, string> = {}) => {
+    if (unsaved) return setUnsavedResult({ ok: false, error: { key: "quote.errors.unsavedChanges", params: {} } });
+    setUnsavedResult(null);
+    submit(intent, fields);
+  };
   const syncing = quote.syncStatus === "QUEUED" || quote.syncStatus === "SYNCING";
   // After a successful Send, the invoice job runs after the sync: keep polling until SENT or a problem shows.
   const sendAccepted = fetcher.state === "idle" && fetcher.data?.ok === true && fetcher.data.data.intent === "send";
@@ -432,7 +446,7 @@ export default function QuoteDetail() {
         {t("nav.quotes")}
       </s-link>
       {quote.status === "DRAFT" && perms.submit && (
-        <s-button slot="primary-action" variant="primary" onClick={() => submit("submit")} {...busy}>
+        <s-button slot="primary-action" variant="primary" onClick={() => submitSaved("submit")} {...busy}>
           {t("quote.actions.submit")}
         </s-button>
       )}
@@ -479,6 +493,9 @@ export default function QuoteDetail() {
             quote.views && <s-text color="subdued">{t("quote.views", { count: quote.views.count, at: quote.views.at })}</s-text>
           )}
         </s-stack>
+        {quote.status === "DRAFT" && perms.submit && <s-paragraph>{t("quote.nextStep.DRAFT")}</s-paragraph>}
+        {quote.status === "PENDING_APPROVAL" && <s-paragraph>{t("quote.nextStep.PENDING_APPROVAL")}</s-paragraph>}
+        <ErrorBanner result={unsaved ? unsavedResult : null} />
         <ErrorBanner result={fetcher.data} />
         {pdfState === "failed" && <s-banner tone="critical">{t("quote.pdfFailed")}</s-banner>}
         <ProblemsBanner
@@ -487,26 +504,18 @@ export default function QuoteDetail() {
           onReviseWithQuantities={() => submit("reviseWithQuantities", { lockVersion: String(quote.lockVersion) })}
           busy={fetcher.state !== "idle"}
         />
-        {perms.setExpiry && <ExpiryForm expiresOn={quote.expiresOn} today={quote.today} />}
-        {data.termsTemplates ? (
-          <PaymentTermsForm terms={quote.paymentTerms} templates={data.termsTemplates} />
-        ) : (
-          quote.paymentTerms.name && (
-            <s-text>
-              {quote.paymentTerms.depositPct
-                ? t("quote.paymentTerms.valueDeposit", { terms: quote.paymentTerms.name, pct: quote.paymentTerms.depositPct })
-                : t("quote.paymentTerms.value", { terms: quote.paymentTerms.name })}
-            </s-text>
-          )
-        )}
-        {perms.setPoNumber ? (
-          <PoNumberForm poNumber={quote.poNumber} />
-        ) : (
-          quote.poNumber && <s-text>{t("quote.poNumber.value", { po: quote.poNumber })}</s-text>
-        )}
       </s-stack>
 
+      {/* First on an approved quote: sending is the next step. */}
+      {quote.status === "APPROVED" && perms.send && (
+        <SendSection
+          onSend={(message) => submitSaved("send", { message })}
+          busy={fetcher.state !== "idle" || sending}
+          syncing={syncing}
+        />
+      )}
       <CustomerSection customer={data.customer} />
+      <DetailsSection data={data} onDirty={setDetailsDirty} />
       {version && (
         <LinesSection
           key={`${quote.id}-${version.number}`}
@@ -517,13 +526,11 @@ export default function QuoteDetail() {
           currency={quote.currency}
           status={quote.status}
           costs={data.costs}
+          onDirty={setLinesDirty}
         />
       )}
       {quote.status === "PENDING_APPROVAL" && data.approval && data.approval.decide !== "forbidden" && (
         <ApprovalSection approval={data.approval} onDecide={submit} busy={fetcher.state !== "idle"} />
-      )}
-      {quote.status === "APPROVED" && perms.send && (
-        <SendSection onSend={(message) => submit("send", { message })} busy={fetcher.state !== "idle" || sending} syncing={syncing} />
       )}
       <ShopifySection data={data} onRetry={() => submit("retrySync")} busy={fetcher.state !== "idle"} />
       <VersionsSection versions={data.versions} onPdf={downloadPdf} />
@@ -546,101 +553,123 @@ export default function QuoteDetail() {
   );
 }
 
-// The quote expires at the end of this day in the shop's time zone.
-function ExpiryForm({ expiresOn, today }: { expiresOn: string; today: string }) {
-  const { t } = useTranslation();
-  const fetcher = useFetcher<typeof action>();
-  return (
-    <fetcher.Form method="post">
-      <input type="hidden" name="intent" value="setExpiry" />
-      <s-grid gridTemplateColumns="1fr auto" gap="small-200" alignItems="end">
-        <s-date-field
-          label={t("quote.expiry.label")}
-          details={t("quote.expiry.help")}
-          name="expiresOn"
-          value={expiresOn}
-          defaultView={(expiresOn || today).slice(0, 7)} // opens on the saved date's month, not this month
-          allow={`${today}--`}
-          required
-        ></s-date-field>
-        <s-button type="submit" {...(fetcher.state !== "idle" ? { loading: true } : {})}>
-          {t("quote.expiry.save")}
-        </s-button>
-      </s-grid>
-      <ErrorBanner result={fetcher.data} />
-    </fetcher.Form>
-  );
-}
-
-// M9.3: the buyer's PO number (they may also add it themselves before paying).
 // The "no terms" option. Not "": an s-option with an empty value submits its label instead.
 const NO_TERMS = "none";
 
-function PaymentTermsForm({
-  terms,
-  templates,
-}: {
-  terms: LoaderData["quote"]["paymentTerms"];
-  templates: NonNullable<LoaderData["termsTemplates"]>;
-}) {
+// Expiry date (end of that day in the shop's time zone), payment terms (M10.4, while a draft) and the buyer's
+// PO number (M9.3), with one Save. Only what was changed here is sent, so a value a colleague changed meanwhile stays.
+type Details = { expiresOn: string; poNumber: string; templateId: string; depositPct: string };
+function DetailsSection({ data, onDirty }: { data: LoaderData; onDirty: (dirty: boolean) => void }) {
   const { t } = useTranslation();
+  const { quote, perms, termsTemplates } = data;
+  const terms = quote.paymentTerms;
   const fetcher = useFetcher<typeof action>();
-  return (
-    <fetcher.Form method="post">
-      <input type="hidden" name="intent" value="setPaymentTerms" />
-      <s-grid gridTemplateColumns="1fr 1fr auto" gap="small-200" alignItems="end">
-        <s-select
-          label={t("quote.paymentTerms.label")}
-          details={t("quote.paymentTerms.help")}
-          name="templateId"
-          value={terms.templateId || NO_TERMS}
-        >
-          <s-option value={NO_TERMS}>{t("quote.paymentTerms.none")}</s-option>
-          {templates.map((template) => (
-            <s-option key={template.id} value={template.id}>
-              {template.name}
-            </s-option>
-          ))}
-        </s-select>
-        <s-number-field
-          label={t("quote.paymentTerms.deposit")}
-          details={t("quote.paymentTerms.depositHelp")}
-          name="depositPct"
-          value={terms.depositPct === null ? "" : String(terms.depositPct)}
-          min={1}
-          max={99}
-          step={1}
-        ></s-number-field>
-        <s-button type="submit" {...(fetcher.state !== "idle" ? { loading: true } : {})}>
-          {t("quote.paymentTerms.save")}
-        </s-button>
-      </s-grid>
-      <ErrorBanner result={fetcher.data} />
-    </fetcher.Form>
-  );
-}
+  const [edits, setEdits] = useState<Partial<Details>>({});
+  const saved: Details = {
+    expiresOn: quote.expiresOn,
+    poNumber: quote.poNumber,
+    templateId: terms.templateId || NO_TERMS,
+    depositPct: terms.depositPct === null ? "" : String(terms.depositPct),
+  };
+  const values = { ...saved, ...edits };
+  const changed = (field: keyof Details) => values[field].trim() !== saved[field];
+  const termsChanged = changed("templateId") || changed("depositPct");
+  const dirty = changed("expiresOn") || changed("poNumber") || termsChanged;
+  const set = (field: keyof Details, value: string) => setEdits((current) => ({ ...current, [field]: value }));
+  useEffect(() => {
+    if (fetcher.state === "idle" && fetcher.data?.ok) setEdits({}); // keep edits after an error
+  }, [fetcher.state, fetcher.data]);
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
+  const save = () => {
+    if (!dirty) return;
+    fetcher.submit(
+      {
+        intent: "saveDetails",
+        ...(changed("expiresOn") ? { expiresOn: values.expiresOn } : {}),
+        ...(changed("poNumber") ? { poNumber: values.poNumber } : {}),
+        ...(termsChanged ? { templateId: values.templateId, depositPct: values.depositPct } : {}), // saved together
+      },
+      { method: "post" },
+    );
+  };
 
-function PoNumberForm({ poNumber }: { poNumber: string }) {
-  const { t } = useTranslation();
-  const fetcher = useFetcher<typeof action>();
+  const editable = perms.setExpiry || perms.setPoNumber || !!termsTemplates;
+  if (!editable && !quote.poNumber && !terms.name) return null; // closed, nothing to show
   return (
-    <fetcher.Form method="post">
-      <input type="hidden" name="intent" value="setPoNumber" />
-      <s-grid gridTemplateColumns="1fr auto" gap="small-200" alignItems="end">
-        <s-text-field
-          label={t("quote.poNumber.label")}
-          details={t("quote.poNumber.help")}
-          name="poNumber"
-          value={poNumber}
-          maxLength={100}
-          autocomplete="off"
-        ></s-text-field>
-        <s-button type="submit" {...(fetcher.state !== "idle" ? { loading: true } : {})}>
-          {t("quote.poNumber.save")}
-        </s-button>
-      </s-grid>
-      <ErrorBanner result={fetcher.data} />
-    </fetcher.Form>
+    <s-section heading={t("quote.details.title")}>
+      <s-stack direction="block" gap="base">
+        <ErrorBanner result={fetcher.data} />
+        <s-grid gridTemplateColumns="1fr 1fr" gap="base">
+          {perms.setExpiry && (
+            <s-date-field
+              label={t("quote.expiry.label")}
+              details={t("quote.expiry.help")}
+              value={values.expiresOn}
+              defaultView={(quote.expiresOn || quote.today).slice(0, 7)} // opens on the saved date's month, not this month
+              allow={`${quote.today}--`}
+              required
+              onChange={(event) => set("expiresOn", event.currentTarget.value)}
+            ></s-date-field>
+          )}
+          {perms.setPoNumber ? (
+            <s-text-field
+              label={t("quote.poNumber.label")}
+              details={t("quote.poNumber.help")}
+              value={values.poNumber}
+              maxLength={100}
+              autocomplete="off"
+              onInput={(event) => set("poNumber", event.currentTarget.value)}
+            ></s-text-field>
+          ) : (
+            quote.poNumber && <s-text>{t("quote.poNumber.value", { po: quote.poNumber })}</s-text>
+          )}
+          {termsTemplates ? (
+            <>
+              <s-select
+                label={t("quote.paymentTerms.label")}
+                details={t("quote.paymentTerms.help")}
+                value={values.templateId}
+                onChange={(event) => set("templateId", event.currentTarget.value)}
+              >
+                <s-option value={NO_TERMS}>{t("quote.paymentTerms.none")}</s-option>
+                {termsTemplates.map((template) => (
+                  <s-option key={template.id} value={template.id}>
+                    {template.name}
+                  </s-option>
+                ))}
+              </s-select>
+              <s-number-field
+                label={t("quote.paymentTerms.deposit")}
+                details={t("quote.paymentTerms.depositHelp")}
+                value={values.depositPct}
+                min={1}
+                max={99}
+                step={1}
+                onInput={(event) => set("depositPct", event.currentTarget.value)}
+              ></s-number-field>
+            </>
+          ) : (
+            terms.name && (
+              <s-text>
+                {terms.depositPct
+                  ? t("quote.paymentTerms.valueDeposit", { terms: terms.name, pct: terms.depositPct })
+                  : t("quote.paymentTerms.value", { terms: terms.name })}
+              </s-text>
+            )
+          )}
+        </s-grid>
+        {editable && (
+          <s-box>
+            <s-button onClick={save} {...(fetcher.state !== "idle" ? { loading: true } : {})}>
+              {t("quote.details.save")}
+            </s-button>
+          </s-box>
+        )}
+      </s-stack>
+    </s-section>
   );
 }
 
@@ -775,6 +804,7 @@ function LinesSection({
   currency,
   status,
   costs,
+  onDirty,
 }: {
   quoteId: string;
   lockVersion: number;
@@ -783,6 +813,7 @@ function LinesSection({
   currency: string;
   status: string;
   costs: LoaderData["costs"];
+  onDirty: (dirty: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const shopify = useAppBridge();
@@ -793,6 +824,10 @@ function LinesSection({
   const sentToBuyer = ["SENT", "ORDERED", "DECLINED", "EXPIRED"].includes(status);
   const [quoteDiscount, setQuoteDiscount] = useState(version.quoteDiscountPct);
   const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false); // a new version starts clean
+  }, [dirty, onDirty]);
   // The lockVersion the lines on screen are based on; saves send it back (optimistic lock).
   const [baseLock, setBaseLock] = useState(lockVersion);
   const [handledConflict, setHandledConflict] = useState<unknown>(null);
